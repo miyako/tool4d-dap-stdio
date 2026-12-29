@@ -1,0 +1,444 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use super::ipc::IpcRequest;
+use super::server::DaemonState;
+use crate::core::errors::{BridgeError, ErrorCode, Result};
+use crate::core::session::{DebugSession, TargetInfo};
+use crate::core::state::{ProcessOwnership, TargetKind};
+use crate::dap::message::commands;
+use crate::transport::envelope::EnvelopeMode;
+use crate::transport::{FramedTransport, StdioSpec, WebSocketTransport};
+
+/// Dispatch one IPC method call. Returns the JSON `result` payload.
+pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value> {
+    let params = &request.params;
+    match request.method.as_str() {
+        "ping" => Ok(json!({
+            "instanceId": state.instance_id,
+            "protocolVersion": super::ipc::IPC_PROTOCOL_VERSION,
+            "sessions": state.manager.list().await.len(),
+        })),
+        "daemon.shutdown" => {
+            state.shutdown_requested.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(json!({ "stopping": true }))
+        }
+        "session.list" => {
+            let sessions = state.manager.list().await;
+            let mut out = Vec::new();
+            for s in sessions {
+                out.push(serde_json::to_value(s.status().await).unwrap_or(Value::Null));
+            }
+            Ok(json!({ "sessions": out }))
+        }
+        "session.attach" => session_attach(state, params).await,
+        "session.launch_stdio" => session_launch_stdio(state, params).await,
+        "session.status" => {
+            let s = resolve_session(state, params).await?;
+            Ok(serde_json::to_value(s.status().await).unwrap_or(Value::Null))
+        }
+        "session.capabilities" => {
+            let s = resolve_session(state, params).await?;
+            Ok(serde_json::to_value(s.capabilities().await).unwrap_or(Value::Null))
+        }
+        "session.disconnect" => {
+            let s = resolve_session(state, params).await?;
+            // Send a real DAP disconnect before tearing down when possible.
+            let _ = s.disconnect().await;
+            state.manager.remove(&s.id).await;
+            Ok(json!({ "disconnected": s.id }))
+        }
+        "breakpoints.set" => {
+            let s = resolve_session(state, params).await?;
+            let source = req_str(params, "source")?;
+            let points = params
+                .get("breakpoints")
+                .and_then(|b| b.as_array())
+                .cloned()
+                .ok_or_else(|| BridgeError::new(ErrorCode::InvalidArgument, "breakpoints must be an array"))?;
+            Ok(s.set_breakpoints(source, points).await?)
+        }
+        "breakpoints.list" => {
+            let s = resolve_session(state, params).await?;
+            Ok(json!({ "breakpoints": s.breakpoints().await }))
+        }
+        "breakpoints.clear" => {
+            let s = resolve_session(state, params).await?;
+            let sources: Vec<String> = match params.get("source").and_then(|v| v.as_str()) {
+                Some(src) => vec![src.to_string()],
+                None => s.breakpoint_sources().await,
+            };
+            for src in &sources {
+                s.set_breakpoints(src, Vec::new()).await?;
+            }
+            Ok(json!({ "cleared": sources }))
+        }
+        "breakpoints.remove" => {
+            let s = resolve_session(state, params).await?;
+            let source = req_str(params, "source")?;
+            // DAP replaces the whole set per source; remove matching lines
+            // locally and resend the remainder.
+            let remove_lines: Vec<u64> = params
+                .get("lines")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|v| v.as_u64()).collect())
+                .unwrap_or_default();
+            let current = s.breakpoints().await;
+            let mut kept: Vec<Value> = Vec::new();
+            for bp in current {
+                if bp.get("source").and_then(|v| v.as_str()) == Some(source) {
+                    let line = bp.get("line").and_then(|v| v.as_u64()).unwrap_or(0);
+                    if !remove_lines.contains(&line) {
+                        kept.push(json!({
+                            "line": line,
+                            "condition": bp.get("condition"),
+                            "hitCondition": bp.get("hitCondition"),
+                        }));
+                    }
+                }
+            }
+            Ok(s.set_breakpoints(source, kept).await?)
+        }
+        "execution.continue" => exec_control(state, params, ExecOp::Continue).await,
+        "execution.pause" => exec_control(state, params, ExecOp::Pause).await,
+        "execution.stepOver" => exec_control(state, params, ExecOp::StepOver).await,
+        "execution.stepInto" => exec_control(state, params, ExecOp::StepInto).await,
+        "execution.stepOut" => exec_control(state, params, ExecOp::StepOut).await,
+        "inspect.threads" => {
+            let s = resolve_session(state, params).await?;
+            Ok(s.threads().await?)
+        }
+        "inspect.stack" => {
+            let s = resolve_session(state, params).await?;
+            let thread_id = thread_id_param(params, &s).await?;
+            Ok(s.stack_trace(thread_id).await?)
+        }
+        "inspect.scopes" => {
+            let s = resolve_session(state, params).await?;
+            let frame_id = params
+                .get("frameId")
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| BridgeError::new(ErrorCode::InvalidArgument, "frameId is required"))?;
+            Ok(s.scopes(frame_id).await?)
+        }
+        "inspect.variables" => {
+            let s = resolve_session(state, params).await?;
+            let reference = params
+                .get("variablesReference")
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| {
+                    BridgeError::new(ErrorCode::InvalidArgument, "variablesReference is required")
+                })?;
+            Ok(s
+                .variables(
+                    reference,
+                    params.get("start").and_then(|v| v.as_i64()),
+                    params.get("count").and_then(|v| v.as_i64()),
+                )
+                .await?)
+        }
+        "inspect.evaluate" => {
+            let s = resolve_session(state, params).await?;
+            let expression = req_str(params, "expression")?;
+            Ok(s
+                .evaluate(
+                    expression,
+                    params.get("frameId").and_then(|v| v.as_i64()),
+                    params.get("context").and_then(|v| v.as_str()),
+                )
+                .await?)
+        }
+        "events.list" => {
+            let s = resolve_session(state, params).await?;
+            let after = params.get("after").and_then(|v| v.as_u64()).unwrap_or(0);
+            let limit = params.get("limit").and_then(|v| v.as_u64()).unwrap_or(100) as usize;
+            Ok(json!({ "events": s.events_since(after, limit).await }))
+        }
+        "events.wait" => {
+            let s = resolve_session(state, params).await?;
+            let kind = params.get("kind").and_then(|v| v.as_str());
+            let after = params.get("after").and_then(|v| v.as_u64()).unwrap_or(0);
+            let timeout = Duration::from_millis(
+                params.get("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(30_000),
+            );
+            let event = s.wait_for_event(kind, after, timeout).await?;
+            Ok(serde_json::to_value(event).unwrap_or(Value::Null))
+        }
+        "execution.waitForStop" => {
+            let s = resolve_session(state, params).await?;
+            let after = params.get("after").and_then(|v| v.as_u64()).unwrap_or(0);
+            let timeout = Duration::from_millis(
+                params.get("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(30_000),
+            );
+            let event = s.wait_for_stop(after, timeout).await?;
+            Ok(serde_json::to_value(event).unwrap_or(Value::Null))
+        }
+        "snapshot.get" => {
+            let session = resolve_session(state, params).await?;
+            snapshot::collect(session.as_ref()).await
+        }
+        other => Err(BridgeError::new(
+            ErrorCode::InvalidArgument,
+            format!("unknown method '{other}'"),
+        )),
+    }
+}
+
+fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
+    params
+        .get(key)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| BridgeError::new(ErrorCode::InvalidArgument, format!("'{key}' is required")))
+}
+
+async fn resolve_session(state: &DaemonState, params: &Value) -> Result<Arc<DebugSession>> {
+    let requested = params.get("sessionId").and_then(|v| v.as_str());
+    state.manager.resolve(requested).await
+}
+
+/// Pick a thread id: explicit param, else the stopped thread from state.
+async fn thread_id_param(params: &Value, session: &DebugSession) -> Result<i64> {
+    if let Some(t) = params.get("threadId").and_then(|v| v.as_i64()) {
+        return Ok(t);
+    }
+    let status = session.status().await;
+    status
+        .execution
+        .thread_id
+        .ok_or_else(|| BridgeError::new(ErrorCode::InvalidArgument, "threadId is required"))
+}
+
+async fn session_attach(state: &DaemonState, params: &Value) -> Result<Value> {
+    let timeout = Duration::from_millis(
+        params.get("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(15_000),
+    );
+    let envelope = params
+        .get("envelope")
+        .and_then(|v| v.as_str())
+        .map(EnvelopeMode::parse)
+        .transpose()?
+        .unwrap_or_default();
+    let attach_args = params.get("attach").cloned().unwrap_or_else(|| json!({}));
+
+    let transport_kind = params
+        .get("transport")
+        .and_then(|v| v.as_str())
+        .unwrap_or("websocket");
+
+    let target = TargetInfo {
+        kind: guess_kind(params),
+        process_ownership: ProcessOwnership::AttachedExternal,
+        executable: None,
+        endpoint: params
+            .get("endpoint")
+            .and_then(|v| v.as_str())
+            .map(String::from),
+    };
+
+    let session = match transport_kind {
+        "websocket" | "ws" => {
+            let url = websocket_url(params)?;
+            let transport = WebSocketTransport::connect(&url, envelope).await?;
+            let id = state.manager.new_session_id();
+            DebugSession::attach(id, transport, attach_args, target, timeout).await?
+        }
+        "tcp" => {
+            let addr = params
+                .get("endpoint")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .or_else(|| {
+                    let host = params.get("host").and_then(|v| v.as_str()).unwrap_or("127.0.0.1");
+                    let port = params.get("port").and_then(|v| v.as_u64())? as u16;
+                    Some(format!("{host}:{port}"))
+                })
+                .ok_or_else(|| {
+                    BridgeError::new(ErrorCode::InvalidArgument, "tcp transport needs endpoint or host+port")
+                })?;
+            let stream = tokio::net::TcpStream::connect(&addr)
+                .await
+                .map_err(|e| crate::transport::map_connect_error(&e))?;
+            let (r, w) = tokio::io::split(stream);
+            let transport = FramedTransport::new(r, w, envelope);
+            let id = state.manager.new_session_id();
+            DebugSession::attach(id, transport, attach_args, target, timeout).await?
+        }
+        other => {
+            return Err(BridgeError::new(
+                ErrorCode::InvalidArgument,
+                format!("unsupported transport '{other}'"),
+            ))
+        }
+    };
+
+    state.manager.insert(session.clone()).await;
+    Ok(serde_json::to_value(session.status().await).unwrap_or(Value::Null))
+}
+
+fn websocket_url(params: &Value) -> Result<String> {
+    if let Some(url) = params.get("url").and_then(|v| v.as_str()) {
+        return Ok(url.to_string());
+    }
+    let host = params.get("host").and_then(|v| v.as_str()).unwrap_or("127.0.0.1");
+    // Explicit debugger port wins; `serverPort` is used as a provisional
+    // fallback until Phase 0 confirms the real port relationship.
+    let port = params
+        .get("port")
+        .or_else(|| params.get("serverPort"))
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| {
+            BridgeError::new(ErrorCode::InvalidArgument, "websocket transport needs port or serverPort")
+        })? as u16;
+    let scheme = params
+        .get("tls")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let scheme = if scheme { "wss" } else { "ws" };
+    let path = params.get("path").and_then(|v| v.as_str()).unwrap_or("/");
+    Ok(format!("{scheme}://{host}:{port}{path}"))
+}
+
+fn guess_kind(params: &Value) -> TargetKind {
+    match params.get("kind").and_then(|v| v.as_str()).unwrap_or("") {
+        "4d" => TargetKind::FourD,
+        "4d-server" => TargetKind::FourDServer,
+        "tool4d" => TargetKind::Tool4d,
+        _ => TargetKind::Unknown,
+    }
+}
+
+async fn session_launch_stdio(state: &DaemonState, params: &Value) -> Result<Value> {
+    let timeout = Duration::from_millis(
+        params.get("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(15_000),
+    );
+    let executable = req_str(params, "executable")?.to_string();
+    let mut args: Vec<String> = params
+        .get("args")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    if params.get("dap").and_then(|v| v.as_bool()).unwrap_or(true)
+        && !args.iter().any(|a| a == "--dap")
+    {
+        args.push("--dap".to_string());
+    }
+    let env: Vec<(String, String)> = params
+        .get("env")
+        .and_then(|v| v.as_object())
+        .map(|o| {
+            o.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let spec = StdioSpec {
+        program: executable.clone(),
+        args,
+        env,
+        cwd: params.get("cwd").and_then(|v| v.as_str()).map(String::from),
+    };
+    let command = match params.get("dapCommand").and_then(|v| v.as_str()).unwrap_or("attach") {
+        "launch" => commands::LAUNCH,
+        _ => commands::ATTACH,
+    };
+    let establish_args = params.get("establish").cloned().unwrap_or_else(|| json!({}));
+    let target = TargetInfo {
+        kind: guess_kind(params),
+        process_ownership: ProcessOwnership::LaunchedByBridge,
+        executable: Some(executable),
+        endpoint: None,
+    };
+    let id = state.manager.new_session_id();
+    let session = DebugSession::launch_stdio(id, spec, command, establish_args, target, timeout).await?;
+    state.manager.insert(session.clone()).await;
+    Ok(serde_json::to_value(session.status().await).unwrap_or(Value::Null))
+}
+
+enum ExecOp {
+    Continue,
+    Pause,
+    StepOver,
+    StepInto,
+    StepOut,
+}
+
+async fn exec_control(state: &DaemonState, params: &Value, op: ExecOp) -> Result<Value> {
+    let s = resolve_session(state, params).await?;
+    let thread_id = params.get("threadId").and_then(|v| v.as_i64());
+    let result = match op {
+        ExecOp::Continue => s.continue_exec(thread_id).await?,
+        ExecOp::Pause => s.pause(thread_id).await?,
+        ExecOp::StepOver | ExecOp::StepInto | ExecOp::StepOut => {
+            let tid = thread_id_param(params, &s).await?;
+            match op {
+                ExecOp::StepOver => s.next(tid).await?,
+                ExecOp::StepInto => s.step_in(tid).await?,
+                _ => s.step_out(tid).await?,
+            }
+        }
+    };
+
+    // Optionally wait for the subsequent stopped/terminated event (§9.7).
+    if params.get("waitForStop").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let after = params.get("after").and_then(|v| v.as_u64()).unwrap_or(0);
+        let timeout = Duration::from_millis(
+            params.get("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(30_000),
+        );
+        let event = s.wait_for_event(Some("stopped"), after, timeout).await?;
+        return Ok(json!({
+            "control": result,
+            "stop": serde_json::to_value(event).unwrap_or(Value::Null),
+        }));
+    }
+    Ok(result)
+}
+
+/// Composite snapshot (§9C): bounded, partial results with per-section
+/// status; never fabricates missing data.
+mod snapshot {
+    use serde_json::{json, Value};
+
+    use crate::core::errors::Result;
+    use crate::core::session::DebugSession;
+
+    pub async fn collect(session: &DebugSession) -> Result<Value> {
+        let mut sections = serde_json::Map::new();
+        let mut warnings = Vec::new();
+
+        sections.insert(
+            "status".into(),
+            serde_json::to_value(session.status().await).unwrap_or(Value::Null),
+        );
+
+        // Stack trace for the stopped thread, if any.
+        let status = session.status().await;
+        if let Some(tid) = status.execution.thread_id {
+            match session.stack_trace(tid).await {
+                Ok(stack) => {
+                    sections.insert("stackTrace".into(), stack);
+                }
+                Err(e) => {
+                    warnings.push(format!("stackTrace unavailable: {}", e.code.as_str()));
+                    sections.insert(
+                        "stackTrace".into(),
+                        json!({ "error": e.code.as_str(), "message": e.message }),
+                    );
+                }
+            }
+        } else {
+            warnings.push("no stopped thread; stackTrace skipped".into());
+        }
+
+        let events = session.events_since(0, 50).await;
+        sections.insert("recentEvents".into(), json!(events));
+
+        if !warnings.is_empty() {
+            sections.insert("warnings".into(), json!(warnings));
+        }
+        sections.insert("partial".into(), json!(!warnings.is_empty()));
+        Ok(Value::Object(sections))
+    }
+}
+
