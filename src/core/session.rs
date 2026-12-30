@@ -406,10 +406,31 @@ impl DebugSession {
             )
             .await?;
         if let Some(bps) = body.get("breakpoints").and_then(|b| b.as_array()) {
+            // Adapters may return bare verification entries (e.g. the 4D
+            // server returns only {"verified": true}). Merge the requested
+            // point metadata back in positionally so list/remove/clear
+            // can reason about lines and conditions.
+            let merged: Vec<Value> = bps
+                .iter()
+                .enumerate()
+                .map(|(i, bp)| {
+                    let mut bp = bp.clone();
+                    if let (Some(obj), Some(req)) = (bp.as_object_mut(), points.get(i)) {
+                        for key in ["line", "condition", "hitCondition", "logMessage"] {
+                            if !obj.contains_key(key) {
+                                if let Some(v) = req.get(key) {
+                                    obj.insert(key.to_string(), v.clone());
+                                }
+                            }
+                        }
+                    }
+                    bp
+                })
+                .collect();
             self.breakpoints
                 .write()
                 .await
-                .insert(source_path.to_string(), bps.clone());
+                .insert(source_path.to_string(), merged);
         }
         Ok(body)
     }
