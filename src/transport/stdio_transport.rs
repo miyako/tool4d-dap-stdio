@@ -124,9 +124,7 @@ impl Transport for StdioTransport {
         self.inner.send(message)
     }
 
-    fn recv(
-        &mut self,
-    ) -> impl std::future::Future<Output = Result<Option<Message>>> + Send + '_ {
+    fn recv(&mut self) -> impl std::future::Future<Output = Result<Option<Message>>> + Send + '_ {
         self.inner.recv()
     }
 

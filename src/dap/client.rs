@@ -6,7 +6,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
-use super::message::{commands, Message};
+use super::message::{Message, commands};
 use crate::core::errors::{BridgeError, ErrorCode, Result};
 use crate::transport::Transport;
 
@@ -91,7 +91,10 @@ impl DapClient {
             )),
             Err(_) => Err(BridgeError::new(
                 ErrorCode::DapRequestTimeout,
-                format!("timed out after {}s waiting for '{command}'", timeout.as_secs_f64()),
+                format!(
+                    "timed out after {}s waiting for '{command}'",
+                    timeout.as_secs_f64()
+                ),
             )),
         }
     }
@@ -237,7 +240,8 @@ impl DapClient {
     }
 
     pub async fn attach(&self, arguments: Value, timeout: Duration) -> Result<Value> {
-        self.request_body(commands::ATTACH, arguments, timeout).await
+        self.request_body(commands::ATTACH, arguments, timeout)
+            .await
     }
 
     pub async fn disconnect(&self, timeout: Duration) -> Result<Value> {

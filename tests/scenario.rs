@@ -1,4 +1,4 @@
-use tool4d_dap_stdio::scenario::{validate_text, Scenario};
+use tool4d_dap_stdio::scenario::{Scenario, validate_text};
 
 #[test]
 fn validates_example_scenario() {

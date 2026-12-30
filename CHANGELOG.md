@@ -30,7 +30,7 @@ Not yet implemented / unverified: real 4D transport (Phase 0), WebSocket
 launch readiness, HTTP/SSE service, source mappings enforcement,
 permission profiles beyond the config gates.
 
-## Unreleased
+## 0.2.0 — 2026-12-30
 
 - **Live verification (Phase 0b) against 4D Server 21.2**: launch →
   attach → `configurationDone` → verified breakpoints → threads →

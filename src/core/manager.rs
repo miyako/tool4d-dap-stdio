@@ -31,16 +31,16 @@ impl SessionManager {
     }
 
     pub async fn insert(&self, session: Arc<DebugSession>) {
-        self.sessions.write().await.insert(session.id.clone(), session);
+        self.sessions
+            .write()
+            .await
+            .insert(session.id.clone(), session);
     }
 
     pub async fn get(&self, id: &str) -> Result<Arc<DebugSession>> {
-        self.sessions
-            .read()
-            .await
-            .get(id)
-            .cloned()
-            .ok_or_else(|| BridgeError::new(ErrorCode::SessionNotFound, format!("no session '{id}'")))
+        self.sessions.read().await.get(id).cloned().ok_or_else(|| {
+            BridgeError::new(ErrorCode::SessionNotFound, format!("no session '{id}'"))
+        })
     }
 
     /// Resolve `--session` value: explicit id, or the single live session.
@@ -70,5 +70,11 @@ impl SessionManager {
 
     pub async fn list(&self) -> Vec<Arc<DebugSession>> {
         self.sessions.read().await.values().cloned().collect()
+    }
+}
+
+impl Default for SessionManager {
+    fn default() -> Self {
+        Self::new()
     }
 }

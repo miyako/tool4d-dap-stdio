@@ -20,7 +20,9 @@ pub fn candidate_paths() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         for app in ["4D", "4D Server"] {
-            out.push(PathBuf::from(format!("/Applications/{app}.app/Contents/MacOS/{app}")));
+            out.push(PathBuf::from(format!(
+                "/Applications/{app}.app/Contents/MacOS/{app}"
+            )));
         }
     }
     #[cfg(target_os = "windows")]
@@ -51,16 +53,15 @@ pub async fn which_candidates() -> Vec<DiscoveredExecutable> {
             .arg(name)
             .output()
             .await
+            && output.status.success()
         {
-            if output.status.success() {
-                let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                if !path.is_empty() {
-                    found.push(DiscoveredExecutable {
-                        path: PathBuf::from(path),
-                        source: "path".to_string(),
-                        product_hint: (*name).to_string(),
-                    });
-                }
+            let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !path.is_empty() {
+                found.push(DiscoveredExecutable {
+                    path: PathBuf::from(path),
+                    source: "path".to_string(),
+                    product_hint: (*name).to_string(),
+                });
             }
         }
     }

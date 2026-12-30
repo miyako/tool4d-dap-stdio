@@ -71,9 +71,7 @@ impl ErrorCode {
         match self {
             Self::InvalidArgument => 2,
             Self::ConfigInvalid => 3,
-            Self::ConnectionRefused
-            | Self::ConnectionTimeout
-            | Self::WebsocketHandshakeFailed => 4,
+            Self::ConnectionRefused | Self::ConnectionTimeout | Self::WebsocketHandshakeFailed => 4,
             Self::TransportProtocolError | Self::DapProtocolError => 5,
             Self::DapRequestTimeout => 8,
             Self::SessionNotFound => 6,

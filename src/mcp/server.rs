@@ -1,4 +1,4 @@
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::tools;
 use crate::daemon::ipc::DaemonClient;
@@ -36,15 +36,12 @@ pub async fn run_mcp_stdio() -> crate::core::errors::Result<()> {
         };
         if let Some(response) = handle_message(&client, &request).await {
             let text = serde_json::to_string(&response).unwrap_or_default();
-            writer
-                .write_all(text.as_bytes())
-                .await
-                .map_err(|e| {
-                    crate::core::errors::BridgeError::new(
-                        crate::core::errors::ErrorCode::Internal,
-                        e.to_string(),
-                    )
-                })?;
+            writer.write_all(text.as_bytes()).await.map_err(|e| {
+                crate::core::errors::BridgeError::new(
+                    crate::core::errors::ErrorCode::Internal,
+                    e.to_string(),
+                )
+            })?;
             writer.write_all(b"\n").await.map_err(|e| {
                 crate::core::errors::BridgeError::new(
                     crate::core::errors::ErrorCode::Internal,
@@ -88,7 +85,9 @@ async fn handle_message(client: &DaemonClient, request: &Value) -> Option<Value>
             if name == "debug_doctor" {
                 // Doctor runs locally, not through the daemon.
                 let exe = args.get("executable").and_then(|v| v.as_str());
-                match crate::diagnostics::doctor::run_doctor(&crate::config::Config::default(), exe).await {
+                match crate::diagnostics::doctor::run_doctor(&crate::config::Config::default(), exe)
+                    .await
+                {
                     Ok(report) => Ok(json!(report)),
                     Err(e) => Err(e.message),
                 }
@@ -199,10 +198,18 @@ fn prompt_definitions() -> Value {
 
 fn get_prompt(name: &str) -> Result<Value, String> {
     let text = match name {
-        "debug-investigate-exception" => "A 4D debug session has stopped on an exception. Use debug_get_stack_trace, debug_get_scopes and debug_get_variables to gather evidence. Distinguish observed values from hypotheses. Do not resume execution (debug_continue/step_*) until the user authorizes it.",
-        "debug-investigate-breakpoint" => "The debuggee stopped at a breakpoint. Inspect the current frame's scopes and variables with debug_get_scopes/debug_get_variables, then debug_snapshot for a composite view. Do not modify source or resume execution without authorization.",
-        "debug-analyze-call-stack" => "Retrieve the stack trace with debug_get_stack_trace, identify the innermost relevant frame, then inspect its scopes and variables. Report observed facts separately from hypotheses.",
-        "debug-investigate-variable" => "Evaluate the requested expression with debug_evaluate at the current stop. Evaluation may execute code; report the result verbatim including type and any error.",
+        "debug-investigate-exception" => {
+            "A 4D debug session has stopped on an exception. Use debug_get_stack_trace, debug_get_scopes and debug_get_variables to gather evidence. Distinguish observed values from hypotheses. Do not resume execution (debug_continue/step_*) until the user authorizes it."
+        }
+        "debug-investigate-breakpoint" => {
+            "The debuggee stopped at a breakpoint. Inspect the current frame's scopes and variables with debug_get_scopes/debug_get_variables, then debug_snapshot for a composite view. Do not modify source or resume execution without authorization."
+        }
+        "debug-analyze-call-stack" => {
+            "Retrieve the stack trace with debug_get_stack_trace, identify the innermost relevant frame, then inspect its scopes and variables. Report observed facts separately from hypotheses."
+        }
+        "debug-investigate-variable" => {
+            "Evaluate the requested expression with debug_evaluate at the current stop. Evaluation may execute code; report the result verbatim including type and any error."
+        }
         other => return Err(format!("unknown prompt '{other}'")),
     };
     Ok(json!({

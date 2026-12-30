@@ -1,12 +1,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{Mutex, mpsc};
 
 use tool4d_dap_stdio::dap::client;
-use tool4d_dap_stdio::dap::message::{commands, Message};
+use tool4d_dap_stdio::dap::message::{Message, commands};
 use tool4d_dap_stdio::transport::{EnvelopeMode, FramedTransport};
 
 /// Server end of a fake DAP adapter. Reads requests, lets the test write
@@ -20,7 +20,10 @@ pub struct FakeAdapter {
 impl FakeAdapter {
     /// Connect a client transport and adapter over an in-memory duplex pair.
     pub fn pair() -> (
-        FramedTransport<tokio::io::ReadHalf<tokio::io::DuplexStream>, tokio::io::WriteHalf<tokio::io::DuplexStream>>,
+        FramedTransport<
+            tokio::io::ReadHalf<tokio::io::DuplexStream>,
+            tokio::io::WriteHalf<tokio::io::DuplexStream>,
+        >,
         Self,
     ) {
         let (a, b) = tokio::io::duplex(64 * 1024);
@@ -42,14 +45,14 @@ impl FakeAdapter {
                         if trimmed.is_empty() {
                             continue;
                         }
-                        if let Ok(msg) = serde_json::from_str::<Message>(trimmed) {
-                            if msg.kind == tool4d_dap_stdio::dap::message::MessageKind::Request {
-                                let _ = tx.send((
-                                    msg.seq,
-                                    msg.command.unwrap_or_default(),
-                                    msg.arguments.or(msg.body).unwrap_or(Value::Null),
-                                ));
-                            }
+                        if let Ok(msg) = serde_json::from_str::<Message>(trimmed)
+                            && msg.kind == tool4d_dap_stdio::dap::message::MessageKind::Request
+                        {
+                            let _ = tx.send((
+                                msg.seq,
+                                msg.command.unwrap_or_default(),
+                                msg.arguments.or(msg.body).unwrap_or(Value::Null),
+                            ));
                         }
                     }
                 }
@@ -120,14 +123,22 @@ async fn client_correlates_responses_and_receives_events() {
     let (seq, command, _body) = adapter.requests.recv().await.unwrap();
     assert_eq!(command, commands::INITIALIZE);
     adapter
-        .respond(seq, true, json!({ "capabilities": { "supportsConfigurationDoneRequest": true } }))
+        .respond(
+            seq,
+            true,
+            json!({ "capabilities": { "supportsConfigurationDoneRequest": true } }),
+        )
         .await;
     let caps = init.await.unwrap().unwrap();
-    assert_eq!(caps["capabilities"]["supportsConfigurationDoneRequest"], json!(true));
+    assert_eq!(
+        caps["capabilities"]["supportsConfigurationDoneRequest"],
+        json!(true)
+    );
 
     // attach
     let client = parts.client.clone();
-    let attach = tokio::spawn(async move { client.attach(json!({}), Duration::from_secs(5)).await });
+    let attach =
+        tokio::spawn(async move { client.attach(json!({}), Duration::from_secs(5)).await });
     let (seq, command, _) = adapter.requests.recv().await.unwrap();
     assert_eq!(command, commands::ATTACH);
     adapter.respond(seq, true, json!({})).await;
@@ -157,6 +168,9 @@ async fn client_times_out_slow_responses() {
         .request(commands::THREADS, Value::Null, Duration::from_millis(100))
         .await
         .unwrap_err();
-    assert_eq!(err.code, tool4d_dap_stdio::core::ErrorCode::DapRequestTimeout);
+    assert_eq!(
+        err.code,
+        tool4d_dap_stdio::core::ErrorCode::DapRequestTimeout
+    );
     parts.client.shutdown().await;
 }

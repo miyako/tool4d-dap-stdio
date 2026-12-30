@@ -166,10 +166,10 @@ pub fn map_io(e: &std::io::Error) -> BridgeError {
 /// Resolve the daemon's config/state directory. `FOURD_DEBUGGER_STATE_DIR`
 /// overrides everything (used by tests and packaging).
 pub fn state_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("FOURD_DEBUGGER_STATE_DIR") {
-        if !dir.is_empty() {
-            return PathBuf::from(dir);
-        }
+    if let Ok(dir) = std::env::var("FOURD_DEBUGGER_STATE_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
     }
     #[cfg(target_os = "macos")]
     {
@@ -186,7 +186,10 @@ pub fn state_dir() -> PathBuf {
             return PathBuf::from(dir).join("4d-debugger");
         }
         if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home).join(".local").join("state").join("4d-debugger");
+            return PathBuf::from(home)
+                .join(".local")
+                .join("state")
+                .join("4d-debugger");
         }
         return PathBuf::from("/tmp/4d-debugger");
     }

@@ -71,7 +71,10 @@ impl Envelope {
 pub fn render(envelope: &Envelope, format: &str, quiet: bool) -> i32 {
     match format {
         "json" => {
-            println!("{}", serde_json::to_string(&envelope.to_json()).unwrap_or_default());
+            println!(
+                "{}",
+                serde_json::to_string(&envelope.to_json()).unwrap_or_default()
+            );
         }
         _ => {
             if quiet {
@@ -106,9 +109,15 @@ fn exit_code_for(code: &str) -> i32 {
         "TRANSPORT_PROTOCOL_ERROR" | "DAP_PROTOCOL_ERROR" => 5,
         "DAP_REQUEST_TIMEOUT" => 8,
         "SESSION_NOT_FOUND" => 6,
-        "SESSION_NOT_READY" | "SESSION_NOT_STOPPED" | "SESSION_TERMINATED"
-        | "STALE_STOP" | "VARIABLE_REFERENCE_STALE" | "FRAME_NOT_FOUND"
-        | "THREAD_NOT_FOUND" | "BREAKPOINT_UNVERIFIED" | "EVALUATION_FAILED" => 7,
+        "SESSION_NOT_READY"
+        | "SESSION_NOT_STOPPED"
+        | "SESSION_TERMINATED"
+        | "STALE_STOP"
+        | "VARIABLE_REFERENCE_STALE"
+        | "FRAME_NOT_FOUND"
+        | "THREAD_NOT_FOUND"
+        | "BREAKPOINT_UNVERIFIED"
+        | "EVALUATION_FAILED" => 7,
         "CAPABILITY_UNSUPPORTED" => 9,
         "DEBUGGER_OWNERSHIP_CONFLICT" | "DEBUGGER_ALREADY_ATTACHED" => 10,
         "PROCESS_START_FAILED" => 11,

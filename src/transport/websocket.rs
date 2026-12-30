@@ -1,11 +1,11 @@
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::connect_async;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
-use super::envelope::{self, EnvelopeMode};
 use super::Transport;
+use super::envelope::{self, EnvelopeMode};
 use crate::core::errors::{BridgeError, ErrorCode, Result};
 use crate::dap::Message;
 
@@ -20,7 +20,10 @@ pub struct WebSocketTransport {
 impl WebSocketTransport {
     pub async fn connect(url: &str, mode: EnvelopeMode) -> Result<Self> {
         let request = url.into_client_request().map_err(|e| {
-            BridgeError::new(ErrorCode::InvalidArgument, format!("invalid WebSocket URL: {e}"))
+            BridgeError::new(
+                ErrorCode::InvalidArgument,
+                format!("invalid WebSocket URL: {e}"),
+            )
         })?;
         let (stream, _response) = connect_async(request).await.map_err(|e| {
             let msg = e.to_string();
@@ -50,9 +53,7 @@ impl Transport for WebSocketTransport {
         }
     }
 
-    fn recv(
-        &mut self,
-    ) -> impl std::future::Future<Output = Result<Option<Message>>> + Send + '_ {
+    fn recv(&mut self) -> impl std::future::Future<Output = Result<Option<Message>>> + Send + '_ {
         async move {
             loop {
                 match self.stream.next().await {

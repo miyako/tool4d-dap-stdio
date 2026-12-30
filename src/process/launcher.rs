@@ -5,7 +5,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
 
 use crate::core::errors::{BridgeError, ErrorCode, Result};
-use crate::transport::stdio_transport::{spawn_output_drain, SharedOutputTail};
+use crate::transport::stdio_transport::{SharedOutputTail, spawn_output_drain};
 
 /// Specification for launching a 4D executable (§5.3). Arguments are passed
 /// as an array — never shell-concatenated.

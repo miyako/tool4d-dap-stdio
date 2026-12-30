@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -57,7 +57,13 @@ impl EventBroker {
     }
 
     /// Append an event. Returns the assigned event id.
-    pub async fn publish(&self, session_id: &str, kind: &str, body: Option<Value>, dap_seq: u64) -> u64 {
+    pub async fn publish(
+        &self,
+        session_id: &str,
+        kind: &str,
+        body: Option<Value>,
+        dap_seq: u64,
+    ) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let event = BrokerEvent {
             event_id: id,
@@ -70,11 +76,7 @@ impl EventBroker {
         let mut inner = self.inner.lock().await;
         if inner.history.len() >= self.capacity {
             inner.history.pop_front();
-            inner.first_retained_id = inner
-                .history
-                .front()
-                .map(|e| e.event_id)
-                .unwrap_or(id + 1);
+            inner.first_retained_id = inner.history.front().map(|e| e.event_id).unwrap_or(id + 1);
         }
         inner.history.push_back(event);
         drop(inner);
@@ -130,7 +132,11 @@ impl EventBroker {
                 if let Some(event) = inner
                     .history
                     .iter()
-                    .find(|e| e.session_id == session_id && e.event_id > after && kind.map_or(true, |k| e.kind == k))
+                    .find(|e| {
+                        e.session_id == session_id
+                            && e.event_id > after
+                            && kind.is_none_or(|k| e.kind == k)
+                    })
                     .cloned()
                 {
                     return Ok(event);
@@ -147,7 +153,10 @@ impl EventBroker {
             if now >= deadline {
                 return Err(BridgeError::new(
                     ErrorCode::DapRequestTimeout,
-                    format!("timed out after {}s waiting for event", timeout.as_secs_f64()),
+                    format!(
+                        "timed out after {}s waiting for event",
+                        timeout.as_secs_f64()
+                    ),
                 ));
             }
             let notified = self.notify.notified();
@@ -157,7 +166,10 @@ impl EventBroker {
             if tokio::time::timeout(remaining, notified).await.is_err() {
                 return Err(BridgeError::new(
                     ErrorCode::DapRequestTimeout,
-                    format!("timed out after {}s waiting for event", timeout.as_secs_f64()),
+                    format!(
+                        "timed out after {}s waiting for event",
+                        timeout.as_secs_f64()
+                    ),
                 ));
             }
         }

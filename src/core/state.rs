@@ -58,7 +58,7 @@ pub enum TargetKind {
 }
 
 /// Current execution state snapshot (§8.2).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Default)]
 pub struct ExecutionState {
     pub running: bool,
     pub stopped: bool,
@@ -71,19 +71,6 @@ pub struct ExecutionState {
     /// Monotonic count of stopped states observed; incremented on every
     /// `stopped` event (§8.6).
     pub stop_generation: u64,
-}
-
-impl Default for ExecutionState {
-    fn default() -> Self {
-        Self {
-            running: false,
-            stopped: false,
-            reason: None,
-            description: None,
-            thread_id: None,
-            stop_generation: 0,
-        }
-    }
 }
 
 /// Ownership state of the debugger slot (§15.2).

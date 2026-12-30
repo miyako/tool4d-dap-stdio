@@ -30,7 +30,10 @@ pub async fn wait_for_ws_endpoint(
         if now >= deadline {
             return Err(BridgeError::new(
                 ErrorCode::ConnectionTimeout,
-                format!("timed out after {}s waiting for DAP endpoint", timeout.as_secs()),
+                format!(
+                    "timed out after {}s waiting for DAP endpoint",
+                    timeout.as_secs()
+                ),
             ));
         }
         match tokio::time::timeout(deadline - now, lines.recv()).await {
@@ -48,7 +51,10 @@ pub async fn wait_for_ws_endpoint(
             Err(_) => {
                 return Err(BridgeError::new(
                     ErrorCode::ConnectionTimeout,
-                    format!("timed out after {}s waiting for DAP endpoint", timeout.as_secs()),
+                    format!(
+                        "timed out after {}s waiting for DAP endpoint",
+                        timeout.as_secs()
+                    ),
                 ));
             }
         }
@@ -87,17 +93,17 @@ pub fn debugger_port_from_project(project: &str) -> Option<u16> {
         };
         for line in text.lines() {
             let line = line.trim();
-            if let Some(rest) = line.strip_prefix("publication_port") {
-                if let Some(value) = rest.trim_start().strip_prefix('=') {
-                    let digits: String = value
-                        .trim()
-                        .trim_matches('"')
-                        .chars()
-                        .take_while(|c| c.is_ascii_digit())
-                        .collect();
-                    if let Ok(n) = digits.parse::<u16>() {
-                        return n.checked_add(2);
-                    }
+            if let Some(rest) = line.strip_prefix("publication_port")
+                && let Some(value) = rest.trim_start().strip_prefix('=')
+            {
+                let digits: String = value
+                    .trim()
+                    .trim_matches('"')
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
+                if let Ok(n) = digits.parse::<u16>() {
+                    return n.checked_add(2);
                 }
             }
         }
@@ -123,12 +129,12 @@ fn parse_endpoint_line(line: &str) -> Option<WsEndpoint> {
     let lower = line.to_lowercase();
     if lower.contains("dap_ready") || lower.contains("debugger") || lower.contains("listening") {
         for token in lower.split(|c: char| !(c.is_ascii_digit())) {
-            if token.len() >= 4 && token.len() <= 5 {
-                if let Ok(port) = token.parse::<u16>() {
-                    if (1..=65535).contains(&port) {
-                        return Some(WsEndpoint::Port(port));
-                    }
-                }
+            if token.len() >= 4
+                && token.len() <= 5
+                && let Ok(port) = token.parse::<u16>()
+                && (1..=65535).contains(&port)
+            {
+                return Some(WsEndpoint::Port(port));
             }
         }
     }

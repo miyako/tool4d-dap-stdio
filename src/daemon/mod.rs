@@ -2,4 +2,4 @@ pub mod ipc;
 pub mod rpc;
 pub mod server;
 
-pub use server::{serve, DaemonInfo};
+pub use server::{DaemonInfo, serve};

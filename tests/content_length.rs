@@ -1,8 +1,8 @@
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use tool4d_dap_stdio::dap::message::MessageKind;
 use tool4d_dap_stdio::dap::Message;
+use tool4d_dap_stdio::dap::message::MessageKind;
 use tool4d_dap_stdio::transport::ContentLengthTransport;
 use tool4d_dap_stdio::transport::{EnvelopeMode, Transport};
 
@@ -21,14 +21,14 @@ async fn echo_server() -> (String, tokio::task::JoinHandle<()>) {
             let n = sock.read(&mut chunk).await.unwrap();
             assert!(n > 0, "connection closed mid-message");
             buf.extend_from_slice(&chunk[..n]);
-            if header_end.is_none() {
-                if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
-                    header_end = Some(pos + 4);
-                    let header = String::from_utf8_lossy(&buf[..pos]);
-                    for line in header.lines() {
-                        if let Some(rest) = line.strip_prefix("Content-Length:") {
-                            content_length = rest.trim().parse().unwrap();
-                        }
+            if header_end.is_none()
+                && let Some(pos) = find_subslice(&buf, b"\r\n\r\n")
+            {
+                header_end = Some(pos + 4);
+                let header = String::from_utf8_lossy(&buf[..pos]);
+                for line in header.lines() {
+                    if let Some(rest) = line.strip_prefix("Content-Length:") {
+                        content_length = rest.trim().parse().unwrap();
                     }
                 }
             }
@@ -58,9 +58,7 @@ async fn content_length_roundtrip() {
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|w| w == needle)
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 #[tokio::test]

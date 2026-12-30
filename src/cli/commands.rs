@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::output::{self, Envelope};
 use crate::config::Config;
@@ -356,9 +356,11 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 {
     let cli = match Cli::try_parse_from(args) {
         Ok(c) => c,
         Err(e) => {
-            // clap already printed help/error; map to exit code 2.
+            // clap already printed help/error; propagate its exit code
+            // (0 for --help/--version, 2 for usage errors).
+            let code = e.exit_code();
             let _ = e.print();
-            return 2;
+            return code;
         }
     };
 
@@ -437,7 +439,13 @@ fn init_logging(global: &GlobalArgs) {
         .log_level
         .clone()
         .or_else(|| std::env::var("FOURD_DEBUGGER_LOG_LEVEL").ok())
-        .unwrap_or_else(|| if global.verbose { "debug".into() } else { "warn".into() });
+        .unwrap_or_else(|| {
+            if global.verbose {
+                "debug".into()
+            } else {
+                "warn".into()
+            }
+        });
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_new(&level)
@@ -449,13 +457,25 @@ fn init_logging(global: &GlobalArgs) {
 }
 
 fn apply_global_overrides(mut config: Config, global: &GlobalArgs) -> Config {
-    if let Some(h) = &global.host { config.connection.host = h.clone(); }
-    if let Some(p) = global.port { config.connection.port = Some(p); }
-    if let Some(p) = global.server_port { config.connection.server_port = Some(p); }
-    if let Some(t) = &global.transport { config.connection.transport = t.clone(); }
-    if let Some(e) = &global.envelope { config.connection.envelope = e.clone(); }
-    if let Some(t) = &global.timeout {
-        if let Some(ms) = parse_duration_ms(t) { config.connection.timeout_ms = ms; }
+    if let Some(h) = &global.host {
+        config.connection.host = h.clone();
+    }
+    if let Some(p) = global.port {
+        config.connection.port = Some(p);
+    }
+    if let Some(p) = global.server_port {
+        config.connection.server_port = Some(p);
+    }
+    if let Some(t) = &global.transport {
+        config.connection.transport = t.clone();
+    }
+    if let Some(e) = &global.envelope {
+        config.connection.envelope = e.clone();
+    }
+    if let Some(t) = &global.timeout
+        && let Some(ms) = parse_duration_ms(t)
+    {
+        config.connection.timeout_ms = ms;
     }
     config
 }
@@ -535,18 +555,19 @@ async fn doctor_command(cli: &Cli, config: &Config, executable: Option<&str>) ->
 
 async fn daemon_action(action: &DaemonAction, cli: &Cli) -> Result<(Value, Option<String>)> {
     match action {
-        DaemonAction::Status => {
-            match DaemonClient::connect_existing().await? {
-                Some(client) => {
-                    let ping = client.call("ping", Value::Null).await?;
-                    Ok((ping, None))
-                }
-                None => Ok((json!({ "running": false }), None)),
+        DaemonAction::Status => match DaemonClient::connect_existing().await? {
+            Some(client) => {
+                let ping = client.call("ping", Value::Null).await?;
+                Ok((ping, None))
             }
-        }
+            None => Ok((json!({ "running": false }), None)),
+        },
         DaemonAction::Start => {
             let client = daemon_client(cli).await?;
-            Ok((json!({ "running": true, "instanceId": client.instance_id }), None))
+            Ok((
+                json!({ "running": true, "instanceId": client.instance_id }),
+                None,
+            ))
         }
         DaemonAction::Stop => {
             if let Some(client) = DaemonClient::connect_existing().await? {
@@ -561,20 +582,32 @@ async fn scenario_action(action: &ScenarioAction, cli: &Cli) -> Result<(Value, O
     match action {
         ScenarioAction::Validate { file } => {
             let text = tokio::fs::read_to_string(file).await.map_err(|e| {
-                BridgeError::new(ErrorCode::InvalidArgument, format!("cannot read {}: {e}", file.display()))
+                BridgeError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("cannot read {}: {e}", file.display()),
+                )
             })?;
             crate::scenario::validate_text(&text)?;
-            Ok((json!({ "valid": true, "file": file.display().to_string() }), None))
+            Ok((
+                json!({ "valid": true, "file": file.display().to_string() }),
+                None,
+            ))
         }
         ScenarioAction::Run { file } => {
             let text = tokio::fs::read_to_string(file).await.map_err(|e| {
-                BridgeError::new(ErrorCode::InvalidArgument, format!("cannot read {}: {e}", file.display()))
+                BridgeError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("cannot read {}: {e}", file.display()),
+                )
             })?;
             let scenario = crate::scenario::Scenario::parse(&text)?;
             let client = daemon_client(cli).await?;
             let result = crate::scenario::run_scenario(&scenario, &client).await?;
             let session = result.session_id.clone();
-            Ok((serde_json::to_value(&result).unwrap_or(Value::Null), session))
+            Ok((
+                serde_json::to_value(&result).unwrap_or(Value::Null),
+                session,
+            ))
         }
     }
 }
@@ -600,7 +633,12 @@ fn with_timeout(mut params: Value, cli: &Cli, config: &Config) -> Value {
 
 async fn session_command(cli: &Cli, config: &Config) -> Result<(Value, Option<String>)> {
     match &cli.command {
-        Command::Attach { url, path, attach, kind } => {
+        Command::Attach {
+            url,
+            path,
+            attach,
+            kind,
+        } => {
             let mut params = json!({
                 "transport": cli.global.transport.clone().unwrap_or_else(|| config.connection.transport.clone()),
                 "envelope": cli.global.envelope.clone().unwrap_or_else(|| config.connection.envelope.clone()),
@@ -609,10 +647,20 @@ async fn session_command(cli: &Cli, config: &Config) -> Result<(Value, Option<St
             if let Some(u) = url {
                 params["url"] = json!(u);
             } else {
-                if let Some(h) = cli.global.host.clone().or_else(|| Some(config.connection.host.clone())) {
+                if let Some(h) = cli
+                    .global
+                    .host
+                    .clone()
+                    .or_else(|| Some(config.connection.host.clone()))
+                {
                     params["host"] = json!(h);
                 }
-                if let Some(p) = cli.global.port.or(config.connection.port).or(config.connection.server_port) {
+                if let Some(p) = cli
+                    .global
+                    .port
+                    .or(config.connection.port)
+                    .or(config.connection.server_port)
+                {
                     params["port"] = json!(p);
                 }
                 params["path"] = json!(path);
@@ -621,29 +669,39 @@ async fn session_command(cli: &Cli, config: &Config) -> Result<(Value, Option<St
                 params["kind"] = json!(k);
             }
             if let Some(a) = attach {
-                params["attach"] = serde_json::from_str(a).map_err(|e| {
-                    output::invalid_arg(format!("invalid --attach JSON: {e}"))
-                })?;
+                params["attach"] = serde_json::from_str(a)
+                    .map_err(|e| output::invalid_arg(format!("invalid --attach JSON: {e}")))?;
             }
             let client = daemon_client(cli).await?;
             let data = client.call("session.attach", params).await?;
             let sid = Envelope::session_id_from(&data);
             Ok((data, sid))
         }
-        Command::Launch { executable, project, args, env, working_directory, dap, dap_command, establish, startup_timeout: _ } => {
+        Command::Launch {
+            executable,
+            project,
+            args,
+            env,
+            working_directory,
+            dap,
+            dap_command,
+            establish,
+            startup_timeout: _,
+        } => {
             if !config.security.allow_process_launch {
                 return Err(BridgeError::new(
                     ErrorCode::ConfigInvalid,
                     "process launch disabled by security policy",
                 ));
             }
-            let transport = cli.global.transport.clone().unwrap_or_else(|| config.connection.transport.clone());
+            let transport = cli
+                .global
+                .transport
+                .clone()
+                .unwrap_or_else(|| config.connection.transport.clone());
             let env_map: serde_json::Map<String, Value> = env
                 .iter()
-                .filter_map(|kv| {
-                    kv.split_once('=')
-                        .map(|(k, v)| (k.to_string(), json!(v)))
-                })
+                .filter_map(|kv| kv.split_once('=').map(|(k, v)| (k.to_string(), json!(v))))
                 .collect();
             let mut params = json!({
                 "executable": executable,
@@ -655,9 +713,8 @@ async fn session_command(cli: &Cli, config: &Config) -> Result<(Value, Option<St
                 params["cwd"] = json!(cwd.display().to_string());
             }
             if let Some(e) = establish {
-                params["establish"] = serde_json::from_str(e).map_err(|e2| {
-                    output::invalid_arg(format!("invalid --establish JSON: {e2}"))
-                })?;
+                params["establish"] = serde_json::from_str(e)
+                    .map_err(|e2| output::invalid_arg(format!("invalid --establish JSON: {e2}")))?;
             }
             let client = daemon_client(cli).await?;
             match transport.as_str() {
@@ -666,9 +723,7 @@ async fn session_command(cli: &Cli, config: &Config) -> Result<(Value, Option<St
                 // Content-Length framing.
                 "tcp" | "tcp-lines" => {
                     let project = project.clone().ok_or_else(|| {
-                        output::invalid_arg(
-                            "launch over tcp requires --project <path.4DProject>",
-                        )
+                        output::invalid_arg("launch over tcp requires --project <path.4DProject>")
                     })?;
                     params["project"] = json!(project);
                     params["args"] = json!(args);
@@ -713,15 +768,24 @@ async fn session_command(cli: &Cli, config: &Config) -> Result<(Value, Option<St
         Command::Breakpoints(action) => breakpoints_command(cli, config, action).await,
         Command::Execution(action) => execution_command(cli, config, action).await,
         Command::Inspect(action) => inspect_command(cli, config, action).await,
-        Command::Events { follow, after, event, limit } => {
-            events_command(cli, config, *follow, *after, event.clone(), *limit).await
-        }
-        Command::Wait { event, timeout, after } => {
+        Command::Events {
+            follow,
+            after,
+            event,
+            limit,
+        } => events_command(cli, config, *follow, *after, event.clone(), *limit).await,
+        Command::Wait {
+            event,
+            timeout,
+            after,
+        } => {
             let timeout_ms = parse_duration_ms(timeout).unwrap_or(30_000);
             let mut params = session_params(cli, config);
             params["kind"] = json!(event);
             params["timeoutMs"] = json!(timeout_ms);
-            if let Some(a) = after { params["after"] = json!(a); }
+            if let Some(a) = after {
+                params["after"] = json!(a);
+            }
             let client = daemon_client(cli).await?;
             let data = client.call("events.wait", params).await?;
             Ok((data, cli.global.session.clone()))
@@ -746,20 +810,40 @@ async fn rpc_simple(cli: &Cli, config: &Config, method: &str) -> Result<(Value, 
     Ok((data, sid))
 }
 
-async fn breakpoints_command(cli: &Cli, config: &Config, action: &BreakpointAction) -> Result<(Value, Option<String>)> {
+async fn breakpoints_command(
+    cli: &Cli,
+    config: &Config,
+    action: &BreakpointAction,
+) -> Result<(Value, Option<String>)> {
     let client = daemon_client(cli).await?;
     let base = session_params(cli, config);
     let (method, mut params, label) = match action {
-        BreakpointAction::Set { file, line, condition, hit_condition, log_message } => {
+        BreakpointAction::Set {
+            file,
+            line,
+            condition,
+            hit_condition,
+            log_message,
+        } => {
             let mut bps = Vec::new();
             for l in line {
                 let mut bp = json!({ "line": l });
-                if let Some(c) = condition { bp["condition"] = json!(c); }
-                if let Some(h) = hit_condition { bp["hitCondition"] = json!(h); }
-                if let Some(m) = log_message { bp["logMessage"] = json!(m); }
+                if let Some(c) = condition {
+                    bp["condition"] = json!(c);
+                }
+                if let Some(h) = hit_condition {
+                    bp["hitCondition"] = json!(h);
+                }
+                if let Some(m) = log_message {
+                    bp["logMessage"] = json!(m);
+                }
                 bps.push(bp);
             }
-            ("breakpoints.set", json!({ "source": file, "breakpoints": bps }), "breakpoints.set")
+            (
+                "breakpoints.set",
+                json!({ "source": file, "breakpoints": bps }),
+                "breakpoints.set",
+            )
         }
         BreakpointAction::List => ("breakpoints.list", json!({}), "breakpoints.list"),
         BreakpointAction::Remove { file, line } => (
@@ -769,12 +853,16 @@ async fn breakpoints_command(cli: &Cli, config: &Config, action: &BreakpointActi
         ),
         BreakpointAction::Clear { file } => {
             let mut p = json!({});
-            if let Some(f) = file { p["source"] = json!(f); }
+            if let Some(f) = file {
+                p["source"] = json!(f);
+            }
             ("breakpoints.clear", p, "breakpoints.clear")
         }
     };
     if let (Some(obj), Some(b)) = (params.as_object_mut(), base.as_object()) {
-        for (k, v) in b { obj.entry(k.clone()).or_insert(v.clone()); }
+        for (k, v) in b {
+            obj.entry(k.clone()).or_insert(v.clone());
+        }
     }
     let data = client.call(method, params).await?;
     let _ = label;
@@ -782,10 +870,18 @@ async fn breakpoints_command(cli: &Cli, config: &Config, action: &BreakpointActi
     Ok((data, sid))
 }
 
-async fn execution_command(cli: &Cli, config: &Config, action: &ExecutionAction) -> Result<(Value, Option<String>)> {
+async fn execution_command(
+    cli: &Cli,
+    config: &Config,
+    action: &ExecutionAction,
+) -> Result<(Value, Option<String>)> {
     let client = daemon_client(cli).await?;
     let (method, mut params) = match action {
-        ExecutionAction::Continue { thread, wait, timeout } => (
+        ExecutionAction::Continue {
+            thread,
+            wait,
+            timeout,
+        } => (
             "execution.continue",
             exec_params(cli, config, *thread, *wait, timeout),
         ),
@@ -793,15 +889,27 @@ async fn execution_command(cli: &Cli, config: &Config, action: &ExecutionAction)
             "execution.pause",
             with_thread(session_params(cli, config), *thread),
         ),
-        ExecutionAction::StepOver { thread, wait, timeout } => (
+        ExecutionAction::StepOver {
+            thread,
+            wait,
+            timeout,
+        } => (
             "execution.stepOver",
             exec_params(cli, config, *thread, *wait, timeout),
         ),
-        ExecutionAction::StepInto { thread, wait, timeout } => (
+        ExecutionAction::StepInto {
+            thread,
+            wait,
+            timeout,
+        } => (
             "execution.stepInto",
             exec_params(cli, config, *thread, *wait, timeout),
         ),
-        ExecutionAction::StepOut { thread, wait, timeout } => (
+        ExecutionAction::StepOut {
+            thread,
+            wait,
+            timeout,
+        } => (
             "execution.stepOut",
             exec_params(cli, config, *thread, *wait, timeout),
         ),
@@ -819,7 +927,13 @@ fn with_thread(mut params: Value, thread: Option<i64>) -> Value {
     params
 }
 
-fn exec_params(cli: &Cli, config: &Config, thread: Option<i64>, wait: bool, timeout: &str) -> Value {
+fn exec_params(
+    cli: &Cli,
+    config: &Config,
+    thread: Option<i64>,
+    wait: bool,
+    timeout: &str,
+) -> Value {
     let mut p = with_thread(session_params(cli, config), thread);
     if wait {
         p["waitForStop"] = json!(true);
@@ -831,26 +945,46 @@ fn exec_params(cli: &Cli, config: &Config, thread: Option<i64>, wait: bool, time
     p
 }
 
-async fn inspect_command(cli: &Cli, config: &Config, action: &InspectAction) -> Result<(Value, Option<String>)> {
+async fn inspect_command(
+    cli: &Cli,
+    config: &Config,
+    action: &InspectAction,
+) -> Result<(Value, Option<String>)> {
     let client = daemon_client(cli).await?;
     let base = session_params(cli, config);
     let (method, mut params) = match action {
         InspectAction::Threads => ("inspect.threads", json!({})),
         InspectAction::Stack { thread } => {
             let mut p = json!({});
-            if let Some(t) = thread { p["threadId"] = json!(t); }
+            if let Some(t) = thread {
+                p["threadId"] = json!(t);
+            }
             ("inspect.stack", p)
         }
         InspectAction::Scopes { frame } => ("inspect.scopes", json!({ "frameId": frame })),
-        InspectAction::Variables { reference, start, count } => {
+        InspectAction::Variables {
+            reference,
+            start,
+            count,
+        } => {
             let mut p = json!({ "variablesReference": reference });
-            if let Some(s) = start { p["start"] = json!(s); }
-            if let Some(c) = count { p["count"] = json!(c); }
+            if let Some(s) = start {
+                p["start"] = json!(s);
+            }
+            if let Some(c) = count {
+                p["count"] = json!(c);
+            }
             ("inspect.variables", p)
         }
-        InspectAction::Evaluate { expression, frame, context } => {
+        InspectAction::Evaluate {
+            expression,
+            frame,
+            context,
+        } => {
             let mut p = json!({ "expression": expression });
-            if let Some(f) = frame { p["frameId"] = json!(f); }
+            if let Some(f) = frame {
+                p["frameId"] = json!(f);
+            }
             if let Some(c) = context {
                 if !matches!(c.as_str(), "watch" | "repl" | "hover") {
                     return Err(output::invalid_arg(format!("invalid context '{c}'")));
@@ -867,7 +1001,9 @@ async fn inspect_command(cli: &Cli, config: &Config, action: &InspectAction) -> 
         }
     };
     if let (Some(obj), Some(b)) = (params.as_object_mut(), base.as_object()) {
-        for (k, v) in b { obj.entry(k.clone()).or_insert(v.clone()); }
+        for (k, v) in b {
+            obj.entry(k.clone()).or_insert(v.clone());
+        }
     }
     let data = client.call(method, params).await?;
     let sid = Envelope::session_id_from(&data).or_else(|| cli.global.session.clone());
@@ -914,7 +1050,10 @@ async fn events_command(
                 // In JSON mode the envelope prints once at the end; for
                 // follow we print incrementally to stdout as JSONL.
                 if cli.global.format == "json" {
-                    println!("{}", serde_json::to_string(&collected.last().unwrap()).unwrap_or_default());
+                    println!(
+                        "{}",
+                        serde_json::to_string(&collected.last().unwrap()).unwrap_or_default()
+                    );
                 }
             }
             Err(e) if e.code == ErrorCode::DapRequestTimeout => continue,

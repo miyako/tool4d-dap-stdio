@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::capabilities::CapabilitySet;
@@ -117,10 +117,14 @@ impl DebugSession {
                             inner.execution.running = false;
                             inner.execution.stop_generation += 1;
                             if let Some(body) = &raw.body {
-                                inner.execution.reason =
-                                    body.get("reason").and_then(|v| v.as_str()).map(String::from);
-                                inner.execution.description =
-                                    body.get("description").and_then(|v| v.as_str()).map(String::from);
+                                inner.execution.reason = body
+                                    .get("reason")
+                                    .and_then(|v| v.as_str())
+                                    .map(String::from);
+                                inner.execution.description = body
+                                    .get("description")
+                                    .and_then(|v| v.as_str())
+                                    .map(String::from);
                                 inner.execution.thread_id =
                                     body.get("threadId").and_then(|v| v.as_i64());
                             }
@@ -367,7 +371,10 @@ impl DebugSession {
 
     async fn require_active(&self) -> Result<()> {
         let state = self.lifecycle().await;
-        if state == Lifecycle::Terminated || state == Lifecycle::Failed || state == Lifecycle::Disconnected {
+        if state == Lifecycle::Terminated
+            || state == Lifecycle::Failed
+            || state == Lifecycle::Disconnected
+        {
             return Err(BridgeError::new(
                 ErrorCode::SessionTerminated,
                 format!("session is {state:?}"),
@@ -388,11 +395,7 @@ impl DebugSession {
         Ok(())
     }
 
-    pub async fn set_breakpoints(
-        &self,
-        source_path: &str,
-        points: Vec<Value>,
-    ) -> Result<Value> {
+    pub async fn set_breakpoints(&self, source_path: &str, points: Vec<Value>) -> Result<Value> {
         self.require_active().await?;
         let body = self
             .dap
@@ -417,10 +420,10 @@ impl DebugSession {
                     let mut bp = bp.clone();
                     if let (Some(obj), Some(req)) = (bp.as_object_mut(), points.get(i)) {
                         for key in ["line", "condition", "hitCondition", "logMessage"] {
-                            if !obj.contains_key(key) {
-                                if let Some(v) = req.get(key) {
-                                    obj.insert(key.to_string(), v.clone());
-                                }
+                            if !obj.contains_key(key)
+                                && let Some(v) = req.get(key)
+                            {
+                                obj.insert(key.to_string(), v.clone());
                             }
                         }
                     }
@@ -449,7 +452,11 @@ impl DebugSession {
     pub async fn configuration_done(&self) -> Result<Value> {
         self.require_active().await?;
         self.dap
-            .request_body(commands::CONFIGURATION_DONE, Value::Null, self.request_timeout)
+            .request_body(
+                commands::CONFIGURATION_DONE,
+                Value::Null,
+                self.request_timeout,
+            )
             .await
     }
 
@@ -617,9 +624,7 @@ impl DebugSession {
         after: u64,
         timeout: Duration,
     ) -> Result<super::events::BrokerEvent> {
-        self.broker
-            .wait_for(&self.id, kind, after, timeout)
-            .await
+        self.broker.wait_for(&self.id, kind, after, timeout).await
     }
 
     pub async fn events_since(&self, after: u64, limit: usize) -> Vec<super::events::BrokerEvent> {

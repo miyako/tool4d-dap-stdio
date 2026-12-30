@@ -14,12 +14,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use crate::daemon::ipc::{IpcRequest, IPC_PROTOCOL_VERSION};
+use crate::core::errors::{BridgeError, ErrorCode, Result};
+use crate::daemon::ipc::{IPC_PROTOCOL_VERSION, IpcRequest};
 use crate::daemon::rpc;
 use crate::daemon::server::DaemonState;
-use crate::core::errors::{BridgeError, ErrorCode, Result};
 
 /// Bind and serve the HTTP API until shutdown. Caller must already have
 /// validated that the address is loopback unless explicitly overridden.
@@ -29,9 +29,9 @@ pub async fn run_http(state: Arc<DaemonState>, addr: &str) -> Result<()> {
         .map_err(|e| BridgeError::new(ErrorCode::Internal, format!("http bind {addr}: {e}")))?;
     tracing::info!(%addr, "4d-debugger HTTP service listening");
     let app = router(state);
-    axum::serve(listener, app).await.map_err(|e| {
-        BridgeError::new(ErrorCode::Internal, format!("http server failed: {e}"))
-    })
+    axum::serve(listener, app)
+        .await
+        .map_err(|e| BridgeError::new(ErrorCode::Internal, format!("http server failed: {e}")))
 }
 
 fn router(state: Arc<DaemonState>) -> Router {
@@ -45,7 +45,9 @@ fn router(state: Arc<DaemonState>) -> Router {
         .route("/sessions/{id}/capabilities", get(capabilities))
         .route(
             "/sessions/{id}/breakpoints",
-            get(breakpoints_list).put(breakpoints_set).delete(breakpoints_clear),
+            get(breakpoints_list)
+                .put(breakpoints_set)
+                .delete(breakpoints_clear),
         )
         .route("/sessions/{id}/threads", get(threads))
         .route("/sessions/{id}/threads/{tid}/stack", get(stack))
@@ -115,9 +117,7 @@ fn http_status(e: &BridgeError) -> StatusCode {
         }
         ErrorCode::InvalidArgument | ErrorCode::ConfigInvalid => StatusCode::BAD_REQUEST,
         ErrorCode::ConnectionTimeout | ErrorCode::DapRequestTimeout => StatusCode::GATEWAY_TIMEOUT,
-        ErrorCode::ConnectionRefused | ErrorCode::DebuggerNotAvailable => {
-            StatusCode::BAD_GATEWAY
-        }
+        ErrorCode::ConnectionRefused | ErrorCode::DebuggerNotAvailable => StatusCode::BAD_GATEWAY,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -150,10 +150,7 @@ async fn create_session(
     call(&state, "session.attach", params).await
 }
 
-async fn session_status(
-    State(state): State<Arc<DaemonState>>,
-    Path(id): Path<String>,
-) -> Response {
+async fn session_status(State(state): State<Arc<DaemonState>>, Path(id): Path<String>) -> Response {
     call(&state, "session.status", sid(&id)).await
 }
 
@@ -164,10 +161,7 @@ async fn session_disconnect(
     call(&state, "session.disconnect", sid(&id)).await
 }
 
-async fn capabilities(
-    State(state): State<Arc<DaemonState>>,
-    Path(id): Path<String>,
-) -> Response {
+async fn capabilities(State(state): State<Arc<DaemonState>>, Path(id): Path<String>) -> Response {
     call(&state, "session.capabilities", sid(&id)).await
 }
 
@@ -211,14 +205,24 @@ async fn stack(
     State(state): State<Arc<DaemonState>>,
     Path((id, tid)): Path<(String, i64)>,
 ) -> Response {
-    call(&state, "inspect.stack", json!({ "sessionId": id, "threadId": tid })).await
+    call(
+        &state,
+        "inspect.stack",
+        json!({ "sessionId": id, "threadId": tid }),
+    )
+    .await
 }
 
 async fn scopes(
     State(state): State<Arc<DaemonState>>,
     Path((id, fid)): Path<(String, i64)>,
 ) -> Response {
-    call(&state, "inspect.scopes", json!({ "sessionId": id, "frameId": fid })).await
+    call(
+        &state,
+        "inspect.scopes",
+        json!({ "sessionId": id, "frameId": fid }),
+    )
+    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -292,7 +296,9 @@ async fn events_sse(
     let session = state.manager.get(&id).await.map_err(|e| {
         (
             http_status(&e),
-            Json(json!({ "ok": false, "error": { "code": e.code.as_str(), "message": e.message } })),
+            Json(
+                json!({ "ok": false, "error": { "code": e.code.as_str(), "message": e.message } }),
+            ),
         )
     })?;
     let kind = q.kind;

@@ -1,5 +1,5 @@
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::assertions;
 use super::parser::Scenario;
@@ -51,7 +51,11 @@ pub async fn run_scenario(scenario: &Scenario, client: &DaemonClient) -> Result<
                 .await
             {
                 Ok(status) => {
-                    session_id = status.get("session_id").or_else(|| status.get("sessionId")).and_then(|v| v.as_str()).map(String::from);
+                    session_id = status
+                        .get("session_id")
+                        .or_else(|| status.get("sessionId"))
+                        .and_then(|v| v.as_str())
+                        .map(String::from);
                     results.push(StepResult {
                         index: 0,
                         action: "launch".into(),
@@ -80,11 +84,19 @@ pub async fn run_scenario(scenario: &Scenario, client: &DaemonClient) -> Result<
             }
         } else if let Some(att) = &target.attach {
             let mut params = json!({ "transport": "websocket" });
-            if let Some(h) = &att.host { params["host"] = json!(h); }
-            if let Some(p) = att.port { params["port"] = json!(p); }
+            if let Some(h) = &att.host {
+                params["host"] = json!(h);
+            }
+            if let Some(p) = att.port {
+                params["port"] = json!(p);
+            }
             match client.call("session.attach", params).await {
                 Ok(status) => {
-                    session_id = status.get("session_id").or_else(|| status.get("sessionId")).and_then(|v| v.as_str()).map(String::from);
+                    session_id = status
+                        .get("session_id")
+                        .or_else(|| status.get("sessionId"))
+                        .and_then(|v| v.as_str())
+                        .map(String::from);
                     results.push(StepResult {
                         index: 0,
                         action: "attach".into(),
@@ -238,10 +250,13 @@ async fn run_step(
     step: &Value,
     _index: usize,
 ) -> Result<Value> {
-    let obj = step.as_object().ok_or_else(|| {
-        BridgeError::new(ErrorCode::InvalidArgument, "step must be an object")
-    })?;
-    let timeout_ms = obj.get("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(30_000);
+    let obj = step
+        .as_object()
+        .ok_or_else(|| BridgeError::new(ErrorCode::InvalidArgument, "step must be an object"))?;
+    let timeout_ms = obj
+        .get("timeoutMs")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(30_000);
 
     if let Some(wait) = obj.get("wait").and_then(|v| v.as_str()) {
         let kind = if wait == "any" { None } else { Some(wait) };
@@ -309,10 +324,13 @@ async fn run_step(
                 return Err(BridgeError::new(
                     ErrorCode::InvalidArgument,
                     format!("unknown step kind '{other}'"),
-                ))
+                ));
             }
         };
-        let wait = obj.get("waitForStop").and_then(|v| v.as_bool()).unwrap_or(false);
+        let wait = obj
+            .get("waitForStop")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let mut params = json!({ "sessionId": session_id });
         if wait {
             params["waitForStop"] = json!(true);

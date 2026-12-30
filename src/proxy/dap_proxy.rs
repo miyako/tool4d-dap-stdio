@@ -1,7 +1,7 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
@@ -25,15 +25,19 @@ pub async fn run_proxy(
 ) -> Result<()> {
     let addr = parse_listen(listen)?;
     let listener = TcpListener::bind(&addr).await.map_err(|e| {
-        BridgeError::new(ErrorCode::ConnectionRefused, format!("cannot bind {addr}: {e}"))
+        BridgeError::new(
+            ErrorCode::ConnectionRefused,
+            format!("cannot bind {addr}: {e}"),
+        )
     })?;
     tracing::info!(%addr, "4d-debugger DAP proxy listening");
 
     let client = DaemonClient::connect_or_start_as("proxy").await?;
     loop {
-        let (stream, peer) = listener.accept().await.map_err(|e| {
-            BridgeError::new(ErrorCode::Internal, format!("accept failed: {e}"))
-        })?;
+        let (stream, peer) = listener
+            .accept()
+            .await
+            .map_err(|e| BridgeError::new(ErrorCode::Internal, format!("accept failed: {e}")))?;
         let client = client.clone();
         let sid = session_id.clone();
         let h = host.clone();
@@ -141,7 +145,15 @@ async fn handle_client(
         }
     });
 
-    let result = client_loop(&mut reader, &state, &client, session_id.as_deref(), host.as_deref(), port).await;
+    let result = client_loop(
+        &mut reader,
+        &state,
+        &client,
+        session_id.as_deref(),
+        host.as_deref(),
+        port,
+    )
+    .await;
     state.closed.store(true, Ordering::SeqCst);
     pump.abort();
     result
@@ -165,7 +177,10 @@ async fn client_loop(
         if kind != "request" {
             continue; // responses/requests from client other than requests ignored
         }
-        let command = message.get("command").and_then(|v| v.as_str()).unwrap_or("");
+        let command = message
+            .get("command")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let request_seq = message.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
         let arguments = message.get("arguments").cloned().unwrap_or(json!({}));
 
@@ -254,7 +269,11 @@ async fn dispatch_dap(
                     let args: Vec<String> = arguments
                         .get("args")
                         .and_then(|v| v.as_array())
-                        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str().map(String::from))
+                                .collect()
+                        })
                         .unwrap_or_default();
                     (
                         "session.launch_stdio",
@@ -266,7 +285,7 @@ async fn dispatch_dap(
                         false,
                         Value::Null,
                         "launch requires 'program' in arguments".to_string(),
-                    )
+                    );
                 }
             }
         }
@@ -325,7 +344,10 @@ async fn dispatch_dap(
                 .and_then(|v| v.as_str());
             let bps = arguments.get("breakpoints").cloned().unwrap_or(json!([]));
             match source {
-                Some(s) => ("breakpoints.set", json!({ "source": s, "breakpoints": bps })),
+                Some(s) => (
+                    "breakpoints.set",
+                    json!({ "source": s, "breakpoints": bps }),
+                ),
                 None => return (false, Value::Null, "source.path required".into()),
             }
         }
@@ -352,7 +374,7 @@ async fn dispatch_dap(
                 false,
                 Value::Null,
                 format!("unsupported DAP command '{other}'"),
-            )
+            );
         }
     };
 
@@ -360,9 +382,13 @@ async fn dispatch_dap(
         params["sessionId"] = json!(sid);
     }
 
-    match client.call(&method, params).await {
+    match client.call(method, params).await {
         Ok(data) => (true, data, String::new()),
-        Err(e) => (false, Value::Null, format!("{}: {}", e.code.as_str(), e.message)),
+        Err(e) => (
+            false,
+            Value::Null,
+            format!("{}: {}", e.code.as_str(), e.message),
+        ),
     }
 }
 
@@ -383,9 +409,10 @@ async fn read_dap_message(
     let mut header = Vec::with_capacity(256);
     let mut byte = [0u8; 1];
     loop {
-        let n = reader.read(&mut byte).await.map_err(|e| {
-            BridgeError::new(ErrorCode::TransportProtocolError, e.to_string())
-        })?;
+        let n = reader
+            .read(&mut byte)
+            .await
+            .map_err(|e| BridgeError::new(ErrorCode::TransportProtocolError, e.to_string()))?;
         if n == 0 {
             return Ok(None);
         }
@@ -423,7 +450,10 @@ async fn read_dap_message(
         .await
         .map_err(|e| BridgeError::new(ErrorCode::TransportProtocolError, e.to_string()))?;
     let value: Value = serde_json::from_slice(buf).map_err(|e| {
-        BridgeError::new(ErrorCode::TransportProtocolError, format!("invalid DAP JSON: {e}"))
+        BridgeError::new(
+            ErrorCode::TransportProtocolError,
+            format!("invalid DAP JSON: {e}"),
+        )
     })?;
     Ok(Some(value))
 }

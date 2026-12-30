@@ -1,9 +1,11 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use super::ipc::{self, DaemonIdentity, IpcEndpoint, IpcError, IpcRequest, IpcResponse, IPC_PROTOCOL_VERSION};
+use super::ipc::{
+    self, DaemonIdentity, IPC_PROTOCOL_VERSION, IpcEndpoint, IpcError, IpcRequest, IpcResponse,
+};
 use super::rpc;
 use crate::core::errors::{BridgeError, ErrorCode, Result};
 use crate::core::manager::SessionManager;
@@ -120,7 +122,9 @@ pub async fn serve(config: crate::config::Config) -> Result<()> {
         if !local && !config.security.allow_remote_hosts {
             return Err(BridgeError::new(
                 ErrorCode::ConfigInvalid,
-                format!("http bind '{addr}' is not loopback; set security.allow_remote_hosts to override"),
+                format!(
+                    "http bind '{addr}' is not loopback; set security.allow_remote_hosts to override"
+                ),
             ));
         }
         let st = state.clone();
@@ -139,8 +143,7 @@ pub async fn serve(config: crate::config::Config) -> Result<()> {
             #[cfg(unix)]
             {
                 let mut term =
-                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-                        .ok();
+                    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
                 tokio::select! {
                     _ = tokio::signal::ctrl_c() => {}
                     _ = async { if let Some(t) = term.as_mut() { t.recv().await; } else { std::future::pending::<()>().await } } => {}
@@ -160,7 +163,8 @@ pub async fn serve(config: crate::config::Config) -> Result<()> {
         if state.shutdown_requested.load(Ordering::SeqCst) {
             break;
         }
-        let accepted = tokio::time::timeout(std::time::Duration::from_millis(250), listener.accept()).await;
+        let accepted =
+            tokio::time::timeout(std::time::Duration::from_millis(250), listener.accept()).await;
         let stream = match accepted {
             Ok(Ok(s)) => s,
             Ok(Err(e)) => {
@@ -206,14 +210,14 @@ async fn bind(state_dir: &std::path::Path) -> Result<(Listener, IpcEndpoint)> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|e| ipc::map_io(&e))?;
-        let port = listener
-            .local_addr()
-            .map_err(|e| ipc::map_io(&e))?
-            .port();
+        let port = listener.local_addr().map_err(|e| ipc::map_io(&e))?.port();
         let _ = state_dir;
         Ok((
             Listener::Tcp(listener),
-            IpcEndpoint::Tcp { addr: "127.0.0.1".into(), port },
+            IpcEndpoint::Tcp {
+                addr: "127.0.0.1".into(),
+                port,
+            },
         ))
     }
 }
@@ -225,7 +229,10 @@ async fn handle_connection(stream: ListenerStream, state: &Arc<DaemonState>) -> 
     let mut line = String::new();
     loop {
         line.clear();
-        let n = reader.read_line(&mut line).await.map_err(|e| ipc::map_io(&e))?;
+        let n = reader
+            .read_line(&mut line)
+            .await
+            .map_err(|e| ipc::map_io(&e))?;
         if n == 0 {
             return Ok(());
         }
@@ -264,7 +271,12 @@ trait IoStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T> IoStream for T where T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 type BoxedStream = Box<dyn IoStream>;
 
-fn split_stream(stream: ListenerStream) -> (tokio::io::ReadHalf<BoxedStream>, tokio::io::WriteHalf<BoxedStream>) {
+fn split_stream(
+    stream: ListenerStream,
+) -> (
+    tokio::io::ReadHalf<BoxedStream>,
+    tokio::io::WriteHalf<BoxedStream>,
+) {
     let boxed: BoxedStream = match stream {
         #[cfg(unix)]
         ListenerStream::Unix(s) => Box::new(s),
@@ -306,7 +318,10 @@ async fn process_request(state: &Arc<DaemonState>, request: IpcRequest) -> IpcRe
             }),
         };
     }
-    let caller = request.caller.clone().unwrap_or_else(|| "unknown".to_string());
+    let caller = request
+        .caller
+        .clone()
+        .unwrap_or_else(|| "unknown".to_string());
     let session_id = request
         .params
         .get("sessionId")

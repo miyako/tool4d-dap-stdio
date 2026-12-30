@@ -164,9 +164,17 @@ fn guess_product(path: &std::path::Path) -> String {
 pub fn render_text(report: &DoctorReport) -> String {
     let mut out = String::new();
     out.push_str(&format!("platform: {}\n", report.platform));
-    out.push_str(&format!("executables: {} candidate(s)\n", report.executable_candidates.len()));
+    out.push_str(&format!(
+        "executables: {} candidate(s)\n",
+        report.executable_candidates.len()
+    ));
     for c in &report.executable_candidates {
-        out.push_str(&format!("  - {} ({}, {})\n", c.path.display(), c.source, c.product_hint));
+        out.push_str(&format!(
+            "  - {} ({}, {})\n",
+            c.path.display(),
+            c.source,
+            c.product_hint
+        ));
     }
     if let Some(sel) = &report.selected_executable {
         out.push_str(&format!(

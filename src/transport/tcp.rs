@@ -1,10 +1,10 @@
 use tokio::io::{ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
 
+use super::Transport;
 use super::content_length::ContentLengthTransport;
 use super::envelope::EnvelopeMode;
 use super::framed::FramedTransport;
-use super::Transport;
 use crate::core::errors::Result;
 use crate::dap::Message;
 
@@ -49,9 +49,7 @@ impl Transport for TcpTransport {
         }
     }
 
-    fn recv(
-        &mut self,
-    ) -> impl std::future::Future<Output = Result<Option<Message>>> + Send + '_ {
+    fn recv(&mut self) -> impl std::future::Future<Output = Result<Option<Message>>> + Send + '_ {
         async move {
             match self {
                 Self::ContentLength(t) => t.recv().await,

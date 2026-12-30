@@ -1,7 +1,7 @@
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 use super::envelope::{self, EnvelopeMode};
-use super::{map_connect_error, Transport};
+use super::{Transport, map_connect_error};
 use crate::core::errors::{BridgeError, ErrorCode, Result};
 use crate::dap::Message;
 
@@ -55,9 +55,7 @@ where
         }
     }
 
-    fn recv(
-        &mut self,
-    ) -> impl std::future::Future<Output = Result<Option<Message>>> + Send + '_ {
+    fn recv(&mut self) -> impl std::future::Future<Output = Result<Option<Message>>> + Send + '_ {
         async move {
             loop {
                 match self.reader.next_line().await {

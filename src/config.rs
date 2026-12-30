@@ -8,6 +8,7 @@ use crate::core::errors::{BridgeError, ErrorCode, Result};
 /// project config > user config > defaults.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+#[derive(Default)]
 pub struct Config {
     pub connection: ConnectionConfig,
     pub process: ProcessConfig,
@@ -69,7 +70,9 @@ pub struct PermissionsConfig {
 
 impl Default for PermissionsConfig {
     fn default() -> Self {
-        Self { profile: "full-control".into() }
+        Self {
+            profile: "full-control".into(),
+        }
     }
 }
 
@@ -84,23 +87,21 @@ pub struct AuditConfig {
 
 impl Default for AuditConfig {
     fn default() -> Self {
-        Self { enabled: true, path: None }
+        Self {
+            enabled: true,
+            path: None,
+        }
     }
 }
 
 /// Optional HTTP/SSE service binding (§14). `None` disables the service.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+#[derive(Default)]
 pub struct ServiceConfig {
     /// e.g. `"127.0.0.1:19816"`. Loopback only unless
     /// `security.allow_remote_hosts` is set.
     pub http_bind: Option<String>,
-}
-
-impl Default for ServiceConfig {
-    fn default() -> Self {
-        Self { http_bind: None }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -150,21 +151,6 @@ impl Default for SecurityConfig {
     }
 }
 
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            connection: ConnectionConfig::default(),
-            process: ProcessConfig::default(),
-            output: OutputConfig::default(),
-            security: SecurityConfig::default(),
-            permissions: PermissionsConfig::default(),
-            audit: AuditConfig::default(),
-            service: ServiceConfig::default(),
-            source_mappings: Vec::new(),
-        }
-    }
-}
-
 /// Project-local config path (§13.2).
 pub fn project_config_path() -> Option<PathBuf> {
     let cwd = std::env::current_dir().ok()?;
@@ -176,17 +162,20 @@ pub fn project_config_path() -> Option<PathBuf> {
 pub fn user_config_path() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        return std::env::var("HOME").ok().map(|h| {
-            PathBuf::from(h)
-                .join("Library/Application Support/4d-debugger/config.toml")
-        });
+        return std::env::var("HOME")
+            .ok()
+            .map(|h| PathBuf::from(h).join("Library/Application Support/4d-debugger/config.toml"));
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         return std::env::var("XDG_CONFIG_HOME")
             .ok()
             .map(PathBuf::from)
-            .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".config")))
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .map(|h| PathBuf::from(h).join(".config"))
+            })
             .map(|d| d.join("4d-debugger/config.toml"));
     }
     #[cfg(windows)]
@@ -300,51 +289,95 @@ struct ServiceSection {
 impl ConfigFile {
     fn apply(self, config: &mut Config) {
         if let Some(c) = self.connection {
-            if let Some(v) = c.host { config.connection.host = v; }
-            if let Some(v) = c.port { config.connection.port = Some(v); }
-            if let Some(v) = c.server_port { config.connection.server_port = Some(v); }
-            if let Some(v) = c.timeout_ms { config.connection.timeout_ms = v; }
-            if let Some(v) = c.envelope { config.connection.envelope = v; }
-            if let Some(v) = c.transport { config.connection.transport = v; }
+            if let Some(v) = c.host {
+                config.connection.host = v;
+            }
+            if let Some(v) = c.port {
+                config.connection.port = Some(v);
+            }
+            if let Some(v) = c.server_port {
+                config.connection.server_port = Some(v);
+            }
+            if let Some(v) = c.timeout_ms {
+                config.connection.timeout_ms = v;
+            }
+            if let Some(v) = c.envelope {
+                config.connection.envelope = v;
+            }
+            if let Some(v) = c.transport {
+                config.connection.transport = v;
+            }
         }
         if let Some(p) = self.process {
-            if let Some(v) = p.startup_timeout_ms { config.process.startup_timeout_ms = v; }
-            if let Some(v) = p.preserve_process_on_disconnect { config.process.preserve_process_on_disconnect = v; }
+            if let Some(v) = p.startup_timeout_ms {
+                config.process.startup_timeout_ms = v;
+            }
+            if let Some(v) = p.preserve_process_on_disconnect {
+                config.process.preserve_process_on_disconnect = v;
+            }
         }
         if let Some(o) = self.output {
-            if let Some(v) = o.format { config.output.format = v; }
-            if let Some(v) = o.color { config.output.color = v; }
+            if let Some(v) = o.format {
+                config.output.format = v;
+            }
+            if let Some(v) = o.color {
+                config.output.color = v;
+            }
         }
         if let Some(s) = self.security {
-            if let Some(v) = s.allow_evaluate { config.security.allow_evaluate = v; }
-            if let Some(v) = s.allow_process_launch { config.security.allow_process_launch = v; }
-            if let Some(v) = s.allow_remote_hosts { config.security.allow_remote_hosts = v; }
+            if let Some(v) = s.allow_evaluate {
+                config.security.allow_evaluate = v;
+            }
+            if let Some(v) = s.allow_process_launch {
+                config.security.allow_process_launch = v;
+            }
+            if let Some(v) = s.allow_remote_hosts {
+                config.security.allow_remote_hosts = v;
+            }
         }
-        if let Some(p) = self.permissions {
-            if let Some(v) = p.profile { config.permissions.profile = v; }
+        if let Some(p) = self.permissions
+            && let Some(v) = p.profile
+        {
+            config.permissions.profile = v;
         }
         if let Some(a) = self.audit {
-            if let Some(v) = a.enabled { config.audit.enabled = v; }
-            if let Some(v) = a.path { config.audit.path = Some(v); }
+            if let Some(v) = a.enabled {
+                config.audit.enabled = v;
+            }
+            if let Some(v) = a.path {
+                config.audit.path = Some(v);
+            }
         }
-        if let Some(s) = self.service {
-            if let Some(v) = s.http_bind { config.service.http_bind = Some(v); }
+        if let Some(s) = self.service
+            && let Some(v) = s.http_bind
+        {
+            config.service.http_bind = Some(v);
         }
-        if let Some(m) = self.source_mappings { config.source_mappings = m; }
+        if let Some(m) = self.source_mappings {
+            config.source_mappings = m;
+        }
     }
 }
 
 fn apply_env(config: &mut Config) {
     let env = std::env::var;
-    if let Ok(v) = env("FOURD_DEBUGGER_HOST") { config.connection.host = v; }
-    if let Ok(v) = env("FOURD_DEBUGGER_PORT") {
-        if let Ok(p) = v.parse() { config.connection.port = Some(p); }
+    if let Ok(v) = env("FOURD_DEBUGGER_HOST") {
+        config.connection.host = v;
     }
-    if let Ok(v) = env("FOURD_DEBUGGER_SERVER_PORT") {
-        if let Ok(p) = v.parse() { config.connection.server_port = Some(p); }
+    if let Ok(v) = env("FOURD_DEBUGGER_PORT")
+        && let Ok(p) = v.parse()
+    {
+        config.connection.port = Some(p);
     }
-    if let Ok(v) = env("FOURD_DEBUGGER_TIMEOUT") {
-        if let Ok(ms) = v.parse() { config.connection.timeout_ms = ms; }
+    if let Ok(v) = env("FOURD_DEBUGGER_SERVER_PORT")
+        && let Ok(p) = v.parse()
+    {
+        config.connection.server_port = Some(p);
+    }
+    if let Ok(v) = env("FOURD_DEBUGGER_TIMEOUT")
+        && let Ok(ms) = v.parse()
+    {
+        config.connection.timeout_ms = ms;
     }
     if let Ok(v) = env("FOURD_DEBUGGER_PERMISSION_PROFILE") {
         config.permissions.profile = v;
@@ -358,21 +391,25 @@ fn apply_env(config: &mut Config) {
     }
     if let Ok(v) = env("FOURD_DEBUGGER_CONFIG") {
         // Explicit env-specified config file: reload layered on top.
-        if let Ok(text) = std::fs::read_to_string(&v) {
-            if let Ok(file) = toml::from_str::<ConfigFile>(&text) {
-                file.apply(config);
-            }
+        if let Ok(text) = std::fs::read_to_string(&v)
+            && let Ok(file) = toml::from_str::<ConfigFile>(&text)
+        {
+            file.apply(config);
         }
     }
 }
 
 fn validate(config: &Config) -> Result<()> {
     let c = &config.connection;
-    if let Some(p) = c.port {
-        if p == 0 { return Err(invalid("port must be 1-65535")); }
+    if let Some(p) = c.port
+        && p == 0
+    {
+        return Err(invalid("port must be 1-65535"));
     }
-    if let Some(p) = c.server_port {
-        if p == 0 { return Err(invalid("server_port must be 1-65535")); }
+    if let Some(p) = c.server_port
+        && p == 0
+    {
+        return Err(invalid("server_port must be 1-65535"));
     }
     let host = c.host.as_str();
     let is_local = matches!(host, "127.0.0.1" | "localhost" | "::1");

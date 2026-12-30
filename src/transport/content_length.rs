@@ -1,7 +1,7 @@
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 use super::envelope::{self, EnvelopeMode};
-use super::{map_connect_error, Transport};
+use super::{Transport, map_connect_error};
 use crate::core::errors::{BridgeError, ErrorCode, Result};
 use crate::dap::Message;
 
@@ -63,9 +63,7 @@ where
         }
     }
 
-    fn recv(
-        &mut self,
-    ) -> impl std::future::Future<Output = Result<Option<Message>>> + Send + '_ {
+    fn recv(&mut self) -> impl std::future::Future<Output = Result<Option<Message>>> + Send + '_ {
         async move {
             let len = match self.read_content_length().await? {
                 Some(l) => l,
@@ -135,7 +133,10 @@ where
             }
         }
         let len = len.ok_or_else(|| {
-            BridgeError::new(ErrorCode::TransportProtocolError, "missing Content-Length header")
+            BridgeError::new(
+                ErrorCode::TransportProtocolError,
+                "missing Content-Length header",
+            )
         })?;
         if len > MAX_MESSAGE_BYTES {
             return Err(BridgeError::new(

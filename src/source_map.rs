@@ -25,7 +25,7 @@ impl SourceMap {
             .map(|m| (normalize(&m.remote), normalize(&m.local)))
             .filter(|(r, _)| !r.is_empty())
             .collect();
-        pairs.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        pairs.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
         Self {
             mappings: pairs,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -98,15 +98,18 @@ fn strip_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
     if path == prefix {
         return Some("");
     }
-    path.strip_prefix(prefix)
-        .and_then(|r| r.strip_prefix('/'))
+    path.strip_prefix(prefix).and_then(|r| r.strip_prefix('/'))
 }
 
 /// Recombine a mapped prefix with the unmatched remainder.
 fn rejoin(target: &str, rest: &str) -> String {
     let t = target.trim_end_matches('/');
     if rest.is_empty() {
-        if t.is_empty() { "/".to_string() } else { t.to_string() }
+        if t.is_empty() {
+            "/".to_string()
+        } else {
+            t.to_string()
+        }
     } else {
         format!("{t}/{rest}")
     }
@@ -148,8 +151,14 @@ mod tests {
     #[test]
     fn longest_prefix_wins() {
         let m = SourceMap::new(&[
-            SourceMapping { remote: "/srv".into(), local: "/a".into() },
-            SourceMapping { remote: "/srv/proj".into(), local: "/b".into() },
+            SourceMapping {
+                remote: "/srv".into(),
+                local: "/a".into(),
+            },
+            SourceMapping {
+                remote: "/srv/proj".into(),
+                local: "/b".into(),
+            },
         ]);
         assert_eq!(m.to_local("/srv/proj/x").as_deref(), Some("/b/x"));
         assert_eq!(m.to_local("/srv/other/x").as_deref(), Some("/a/other/x"));
@@ -158,6 +167,9 @@ mod tests {
     #[test]
     fn normalizes_separators_and_trailing_slash() {
         let m = map("C:\\proj\\", "/local/proj");
-        assert_eq!(m.to_local("C:/proj/a/b.4dm").as_deref(), Some("/local/proj/a/b.4dm"));
+        assert_eq!(
+            m.to_local("C:/proj/a/b.4dm").as_deref(),
+            Some("/local/proj/a/b.4dm")
+        );
     }
 }

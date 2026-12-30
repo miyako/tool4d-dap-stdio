@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use tool4d_dap_stdio::daemon::ipc::{self, DaemonClient, IpcRequest, IPC_PROTOCOL_VERSION};
+use tool4d_dap_stdio::daemon::ipc::{self, DaemonClient, IPC_PROTOCOL_VERSION, IpcRequest};
 
 /// Spin up real daemons in temp state dirs and exercise IPC. Runs as a
 /// single test because FOURD_DEBUGGER_STATE_DIR is process-global.
@@ -41,7 +41,9 @@ async fn daemon_lifecycle_and_dispatch() {
         method: "ping".into(),
         params: json!({}),
     };
-    let resp = ipc::call(&client.endpoint, "wrong-token", req).await.unwrap();
+    let resp = ipc::call(&client.endpoint, "wrong-token", req)
+        .await
+        .unwrap();
     assert!(!resp.ok);
     assert_eq!(resp.error.unwrap().message, "invalid daemon token");
 
@@ -58,9 +60,14 @@ async fn daemon_lifecycle_and_dispatch() {
         std::env::set_var("FOURD_DEBUGGER_STATE_DIR", dir2.path());
         // current_exe() in tests is the test harness; point auto-start at
         // the real 4d-debugger binary built by cargo.
-        std::env::set_var("FOURD_DEBUGGER_DAEMON_EXE", env!("CARGO_BIN_EXE_4d-debugger"));
+        std::env::set_var(
+            "FOURD_DEBUGGER_DAEMON_EXE",
+            env!("CARGO_BIN_EXE_4d-debugger"),
+        );
     }
-    let client2 = DaemonClient::connect_or_start().await.expect("auto-start failed");
+    let client2 = DaemonClient::connect_or_start()
+        .await
+        .expect("auto-start failed");
     let pong2 = client2.call("ping", json!({})).await.unwrap();
     assert!(pong2.get("instanceId").is_some());
     client2.call("daemon.shutdown", json!({})).await.unwrap();

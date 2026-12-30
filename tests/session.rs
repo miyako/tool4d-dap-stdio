@@ -17,7 +17,10 @@ struct FakeAdapter {
 
 impl FakeAdapter {
     fn pair() -> (
-        FramedTransport<tokio::io::ReadHalf<tokio::io::DuplexStream>, tokio::io::WriteHalf<tokio::io::DuplexStream>>,
+        FramedTransport<
+            tokio::io::ReadHalf<tokio::io::DuplexStream>,
+            tokio::io::WriteHalf<tokio::io::DuplexStream>,
+        >,
         Self,
     ) {
         let (a, b) = tokio::io::duplex(64 * 1024);
@@ -34,17 +37,30 @@ impl FakeAdapter {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
                         let t = line.trim();
-                        if t.is_empty() { continue; }
-                        if let Ok(msg) = serde_json::from_str::<Message>(t) {
-                            if msg.kind == tool4d_dap_stdio::dap::message::MessageKind::Request {
-                                let _ = tx.send((msg.seq, msg.command.unwrap_or_default(), msg.arguments.or(msg.body).unwrap_or(json!({}))));
-                            }
+                        if t.is_empty() {
+                            continue;
+                        }
+                        if let Ok(msg) = serde_json::from_str::<Message>(t)
+                            && msg.kind == tool4d_dap_stdio::dap::message::MessageKind::Request
+                        {
+                            let _ = tx.send((
+                                msg.seq,
+                                msg.command.unwrap_or_default(),
+                                msg.arguments.or(msg.body).unwrap_or(json!({})),
+                            ));
                         }
                     }
                 }
             }
         });
-        (transport, Self { requests: rx, writer: bw, next_seq: 1 })
+        (
+            transport,
+            Self {
+                requests: rx,
+                writer: bw,
+                next_seq: 1,
+            },
+        )
     }
 
     async fn next_request(&mut self) -> (u64, String, serde_json::Value) {
@@ -121,7 +137,10 @@ async fn session_attach_handshake_and_stop() {
     adapter
         .emit("stopped", json!({ "reason": "breakpoint", "threadId": 7 }))
         .await;
-    let stop = session.wait_for_stop(0, Duration::from_secs(2)).await.unwrap();
+    let stop = session
+        .wait_for_stop(0, Duration::from_secs(2))
+        .await
+        .unwrap();
     assert_eq!(stop.kind, "stopped");
     // wait for forwarder to update state
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -136,7 +155,10 @@ async fn session_attach_handshake_and_stop() {
     let (req_seq, cmd, _) = adapter.next_request().await;
     assert_eq!(cmd, "stackTrace");
     adapter
-        .respond(req_seq, json!({ "stackFrames": [{ "id": 1, "name": "main" }] }))
+        .respond(
+            req_seq,
+            json!({ "stackFrames": [{ "id": 1, "name": "main" }] }),
+        )
         .await;
     let stack = fut.await.unwrap().unwrap();
     assert_eq!(stack["stackFrames"][0]["name"], json!("main"));
@@ -175,7 +197,10 @@ async fn inspect_requires_stopped_state() {
 
     // Not stopped: stackTrace must fail with SESSION_NOT_STOPPED.
     let err = session.stack_trace(1).await.unwrap_err();
-    assert_eq!(err.code, tool4d_dap_stdio::core::ErrorCode::SessionNotStopped);
+    assert_eq!(
+        err.code,
+        tool4d_dap_stdio::core::ErrorCode::SessionNotStopped
+    );
 
     session.shutdown().await;
 }

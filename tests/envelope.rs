@@ -37,5 +37,11 @@ fn auto_detects_both() {
 #[test]
 fn rejects_garbage() {
     assert!(envelope::decode(EnvelopeMode::Raw, "not json").is_err());
-    assert!(envelope::decode(EnvelopeMode::DapField, json!({"other": 1}).to_string().as_str()).is_err());
+    assert!(
+        envelope::decode(
+            EnvelopeMode::DapField,
+            json!({"other": 1}).to_string().as_str()
+        )
+        .is_err()
+    );
 }

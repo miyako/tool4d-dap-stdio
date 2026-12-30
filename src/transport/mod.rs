@@ -29,9 +29,7 @@ pub trait Transport: Send {
     ) -> impl std::future::Future<Output = Result<()>> + Send + 'a;
 
     /// Receive the next DAP message. Returns `Ok(None)` on orderly close.
-    fn recv(
-        &mut self,
-    ) -> impl std::future::Future<Output = Result<Option<Message>>> + Send + '_;
+    fn recv(&mut self) -> impl std::future::Future<Output = Result<Option<Message>>> + Send + '_;
 
     /// Close the transport.
     fn close(&mut self) -> impl std::future::Future<Output = Result<()>> + Send + '_;

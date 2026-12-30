@@ -1,6 +1,6 @@
 [package]
 name = "tool4d-dap-stdio"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
@@ -46,3 +46,8 @@ tempfile = "3"
 
 # Standalone crate: keep `cargo build` working inside parent workspaces.
 [workspace]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
