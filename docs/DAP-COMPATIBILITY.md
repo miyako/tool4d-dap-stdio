@@ -11,7 +11,7 @@ framing, default port 19815 (`publication_port + 2` from
 
 | 4D product | Version | OS | launch | attach | transport | verified requests/events | limitations | evidence |
 |---|---|---|---|---|---|---|---|---|
-| 4D Server | 21.2 | macOS | verified | verified | tcp/Content-Length | `initialize`, `attach`, `configurationDone`, `setBreakpoints` (verified), `threads`, `disconnect`; events: `initialized` | stopped-state requests not yet exercised against running project code | live session, coffee-roastery demo |
+| 4D Server | 21.2 | macOS | verified | verified | tcp/Content-Length | `initialize`, `attach`, `configurationDone`, `setBreakpoints` (verified + hit), `threads`, `stackTrace`, `scopes`, `variables`, `evaluate` (running + stopped), `next`, `continue`, `disconnect`; events: `initialized`, `stopped` (×2, generation tracked) | `continue` into `DELAY PROCESS` can't be answered until the freeze ends; stale `variablesReference`s hang (per-generation, as designed); stopped thread absent from `threads` | live session, coffee-roastery demo + temporary startup method |
 | 4D | — | macOS | pending | pending | tcp/Content-Length (expected) | none yet | same transport expected; unverified | — |
 | tool4d | 21 R5 | macOS | n/a | n/a | n/a | none | ephemeral runner — exits before opening the DAP port on UI-dialog projects | Phase 0b attempt |
 
@@ -25,6 +25,9 @@ Requests: `initialize`, `attach`, `launch`, `disconnect`,
 Events consumed: `initialized`, `stopped`, `continued`, `output`,
 `breakpoint`, `thread`, `terminated`, `exited` (all brokered verbatim).
 
-Whether the 4D adapter implements each request/event is exactly what
-Phase 0 must establish. Unsupported operations surface as DAP errors or
+Phase 0b established the core surface on 4D Server 21.2 (see matrix
+above). Still unverified live: `stepIn`, `stepOut`, `pause`,
+`setExceptionBreakpoints`, `setFunctionBreakpoints`, `terminate`,
+`restart`, and the `continued`/`output`/`thread`/`terminated`/`exited`
+events. Unsupported operations surface as DAP errors or
 `CAPABILITY_UNSUPPORTED`.

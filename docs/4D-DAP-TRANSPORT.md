@@ -58,7 +58,38 @@ Target: `/Applications/4D 21.2/4D Server.app` +
 | `disconnect` | clean; server stays resident and accepts a new DAP client |
 | second concurrent client | rejected at `initialize` ("could not open debugger — already in use", JA message) |
 | `evaluate` while running | **accepted** — returns a result; this is how the reference extension's "Attach and Run" triggers project code. Bridge `evaluate` therefore requires only an active session, not a stopped one |
+| `stopped` event | received live: `{"reason":"breakpoint","threadId":4}` — brokered, `stop_generation` incremented, lifecycle → `Stopped` |
+| `stackTrace` (stopped) | real frame: `ZZ_DebugSpin` with `source.path` + `codeDescriptorInfo` |
+| `scopes` (stopped) | real scopes: `Argument`, `Local`, `Process`, `Interprocess` with `variablesReference`s |
+| `variables` (stopped) | `$x = 42` (`倍長整数`) from the Local scope |
+| `evaluate` (stopped, frame) | `$x` → `"42"`, `$x+1` → `"1"` (`実数`) — live values, post-step mutation visible |
+| `next`/stepOver (stopped) | advanced the frame (line 7→8); `$x` read `42` afterwards — stepping works |
+| second breakpoint hit | `continue` → second `stopped` event, `stop_generation` 2 |
 | breakpoint hit | observed once: `evaluate`-triggered `CR_Seed()` produced `stopped {reason:"breakpoint", threadId:5}` after `setBreakpoints` verified. Reproduction is timing-sensitive (evaluate executes asynchronously); stopped-state inspection flows remain structurally implemented but need a reliably executing target for full live coverage |
+
+### Stopped-state verification method
+
+`--startup-method=<method>` + `--opening-mode=interpreted` runs a project
+method during server startup while the DAP listener is already up. A
+temporary method with `DELAY PROCESS` pauses (note: the duration unit is
+**ticks**, 1/60 s — not milliseconds) gave a window to attach and set
+breakpoints before instrumented lines executed. Full chain verified:
+`stopped` → `stackTrace` → `scopes` → `variables` → `evaluate` →
+`next` → `continue` → second `stopped`.
+
+### Adapter quirks observed
+
+- `DELAY PROCESS` freezes the whole 4D process, including the in-process
+  debugger: a `continue` that resumes into a long `DELAY PROCESS` cannot
+  be answered until the delay elapses, so the client-side request
+  timeout fires even though the command succeeded. Not a bridge bug.
+- `variablesReference`s are per-stop-generation: after stepping, stale
+  references hang the adapter (request timeout). Fresh `scopes` after
+  each stop is required — matches DESIGN.md §7 stop-generation semantics.
+- The stopped thread does not appear in `threads` responses (only
+  `AdminWorker` is listed); use the `threadId` from the `stopped` event.
+- `disconnect` releases a breakpoint-stopped debuggee, which then runs
+  to completion — the server stays resident.
 
 Wire format confirmed empirically: bare DAP JSON, `Content-Length`
 framing, `raw` envelope — no `dap-field` wrapping.
@@ -95,9 +126,7 @@ opening port 19815 — `tool4d` is an ephemeral runner. The persistent
 3. Authentication/authorization requirements, remote vs local behavior.
 4. Detach semantics vs. debuggee termination (`terminate`/`disconnect`
    request arguments).
-5. Stopped-state flows (`stackTrace`, `scopes`, `variables`, stepping)
-   were exercised against the fake adapter but only partially against
-   the live server — one breakpoint hit was observed via an
-   `evaluate`-triggered method, but reliably reproducing a stopped
-   debuggee needs a project that executes code on demand (e.g. a
-   long-running startup method or client-driven execution).
+5. ~~Stopped-state flows~~ — **verified live** via `--startup-method`
+   + interpreted mode (see above). Remaining nuance: `continue` into a
+   `DELAY PROCESS` freeze can't be answered until the delay ends
+   (adapter-side semantics, documented).
