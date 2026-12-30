@@ -73,27 +73,42 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
         "breakpoints.set" => {
             let s = resolve_session(state, params).await?;
             let source = req_str(params, "source")?;
+            // Users pass local paths; the adapter expects remote ones (§16.2).
+            let remote = state
+                .source_map
+                .to_remote(source)
+                .unwrap_or_else(|| source.to_string());
             let points = params
                 .get("breakpoints")
                 .and_then(|b| b.as_array())
                 .cloned()
                 .ok_or_else(|| BridgeError::new(ErrorCode::InvalidArgument, "breakpoints must be an array"))?;
-            Ok(s.set_breakpoints(source, points).await?)
+            Ok(s.set_breakpoints(&remote, points).await?)
         }
         "breakpoints.list" => {
             let s = resolve_session(state, params).await?;
-            Ok(json!({ "breakpoints": s.breakpoints().await }))
+            let mut bps = s.breakpoints().await;
+            annotate_breakpoints(&mut bps, &state.source_map);
+            Ok(json!({ "breakpoints": bps }))
         }
         "breakpoints.clear" => {
             let s = resolve_session(state, params).await?;
             let sources: Vec<String> = match params.get("source").and_then(|v| v.as_str()) {
-                Some(src) => vec![src.to_string()],
+                Some(src) => vec![state
+                    .source_map
+                    .to_remote(src)
+                    .unwrap_or_else(|| src.to_string())],
                 None => s.breakpoint_sources().await,
             };
             for src in &sources {
                 s.set_breakpoints(src, Vec::new()).await?;
             }
-            Ok(json!({ "cleared": sources }))
+            // Report local paths to the caller.
+            let cleared: Vec<String> = sources
+                .iter()
+                .map(|src| state.source_map.to_local(src).unwrap_or_else(|| src.clone()))
+                .collect();
+            Ok(json!({ "cleared": cleared }))
         }
         "breakpoints.setExceptionBreakpoints" => {
             let s = resolve_session(state, params).await?;
@@ -103,6 +118,10 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
         "breakpoints.remove" => {
             let s = resolve_session(state, params).await?;
             let source = req_str(params, "source")?;
+            let remote = state
+                .source_map
+                .to_remote(source)
+                .unwrap_or_else(|| source.to_string());
             // DAP replaces the whole set per source; remove matching lines
             // locally and resend the remainder.
             let remove_lines: Vec<u64> = params
@@ -113,7 +132,7 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
             let current = s.breakpoints().await;
             let mut kept: Vec<Value> = Vec::new();
             for bp in current {
-                if bp.get("source").and_then(|v| v.as_str()) == Some(source) {
+                if bp.get("source").and_then(|v| v.as_str()) == Some(remote.as_str()) {
                     let line = bp.get("line").and_then(|v| v.as_u64()).unwrap_or(0);
                     if !remove_lines.contains(&line) {
                         kept.push(json!({
@@ -124,7 +143,7 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
                     }
                 }
             }
-            Ok(s.set_breakpoints(source, kept).await?)
+            Ok(s.set_breakpoints(&remote, kept).await?)
         }
         "execution.continue" => exec_control(state, params, ExecOp::Continue).await,
         "execution.pause" => exec_control(state, params, ExecOp::Pause).await,
@@ -138,7 +157,9 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
         "inspect.stack" => {
             let s = resolve_session(state, params).await?;
             let thread_id = thread_id_param(params, &s).await?;
-            Ok(s.stack_trace(thread_id).await?)
+            let mut v = s.stack_trace(thread_id).await?;
+            annotate_stack(&mut v, &state.source_map);
+            Ok(v)
         }
         "inspect.scopes" => {
             let s = resolve_session(state, params).await?;
@@ -610,3 +631,46 @@ mod snapshot {
     }
 }
 
+
+// ----- source path mapping helpers (§16.1–16.2) -----
+
+/// Add `localPath` beside each breakpoint's remote `source` path. The
+/// adapter's original path is preserved verbatim (§16.1).
+fn annotate_breakpoints(breakpoints: &mut [Value], map: &crate::source_map::SourceMap) {
+    if map.is_empty() {
+        return;
+    }
+    for bp in breakpoints.iter_mut() {
+        let Some(obj) = bp.as_object_mut() else { continue };
+        let Some(source) = obj.get("source").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if let Some(local) = map.to_local(source) {
+            obj.insert("localPath".to_string(), json!(local));
+        }
+    }
+}
+
+/// Add `localPath` inside each stack frame's `source` object.
+fn annotate_stack(value: &mut Value, map: &crate::source_map::SourceMap) {
+    if map.is_empty() {
+        return;
+    }
+    let Some(frames) = value
+        .get_mut("stackFrames")
+        .and_then(|v| v.as_array_mut())
+    else {
+        return;
+    };
+    for frame in frames.iter_mut() {
+        let Some(source) = frame.get_mut("source").and_then(|v| v.as_object_mut()) else {
+            continue;
+        };
+        let Some(path) = source.get("path").and_then(|v| v.as_str()).map(String::from) else {
+            continue;
+        };
+        if let Some(local) = map.to_local(&path) {
+            source.insert("localPath".to_string(), json!(local));
+        }
+    }
+}

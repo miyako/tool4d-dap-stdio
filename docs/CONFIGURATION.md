@@ -52,6 +52,14 @@ remote = "/server/work/Project"
 local = "/Users/me/work/Project"
 ```
 
+Source mappings (§16.2) translate paths both ways at the daemon boundary:
+local paths in `breakpoints.set`/`breakpoints.remove` are converted to
+remote paths before reaching the adapter, and adapter-reported paths in
+breakpoint listings and stack traces gain a `localPath` field alongside
+the original `source`/`path` (which is preserved verbatim). The most
+specific (longest) remote prefix wins; matching is separator- and
+case-insensitive on macOS/Windows.
+
 ## Environment variables
 
 `FOURD_DEBUGGER_HOST`, `FOURD_DEBUGGER_PORT`, `FOURD_DEBUGGER_SERVER_PORT`,

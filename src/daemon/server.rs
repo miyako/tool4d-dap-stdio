@@ -21,6 +21,8 @@ pub struct DaemonState {
     /// Security policy flags mirrored from config (§15.4).
     pub allow_evaluate: bool,
     pub allow_process_launch: bool,
+    /// Remote↔local source path mappings (§16.2).
+    pub source_map: crate::source_map::SourceMap,
 }
 
 pub struct DaemonInfo {
@@ -106,6 +108,7 @@ pub async fn serve(config: crate::config::Config) -> Result<()> {
         audit: crate::audit::AuditLog::new(config.audit.enabled, Some(audit_path)),
         allow_evaluate: config.security.allow_evaluate,
         allow_process_launch: config.security.allow_process_launch,
+        source_map: crate::source_map::SourceMap::new(&config.source_mappings),
     });
 
     // Optional HTTP/SSE service (§14). Loopback-only unless remote hosts

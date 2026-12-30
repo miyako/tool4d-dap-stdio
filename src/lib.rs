@@ -11,4 +11,5 @@ pub mod process;
 pub mod proxy;
 pub mod scenario;
 pub mod security;
+pub mod source_map;
 pub mod transport;
