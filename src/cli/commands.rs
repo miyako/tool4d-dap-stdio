@@ -188,8 +188,12 @@ pub enum Command {
     Mcp,
     /// Run the daemon in the foreground
     Serve,
-    /// Run the optional local DAP proxy (not yet implemented)
-    Proxy,
+    /// Run the optional local DAP proxy (Content-Length framing over TCP)
+    Proxy {
+        /// Listen address (loopback only)
+        #[arg(long, default_value = "127.0.0.1:19816")]
+        listen: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -474,7 +478,7 @@ fn command_label(cmd: &Command) -> &'static str {
         Command::Snapshot => "snapshot",
         Command::Mcp => "mcp",
         Command::Serve => "serve",
-        Command::Proxy => "proxy",
+        Command::Proxy { .. } => "proxy",
     }
 }
 
@@ -482,10 +486,16 @@ async fn dispatch(cli: &Cli, config: &Config, _name: &str) -> Result<(Value, Opt
     match &cli.command {
         Command::Daemon { action } => daemon_action(action).await,
         Command::Scenario { action } => scenario_action(action, cli).await,
-        Command::Proxy => Err(BridgeError::new(
-            ErrorCode::CapabilityUnsupported,
-            "the optional DAP proxy is not implemented in this build",
-        )),
+        Command::Proxy { listen } => {
+            crate::proxy::run_proxy(
+                listen,
+                cli.global.session.clone(),
+                cli.global.host.clone(),
+                cli.global.port,
+            )
+            .await?;
+            unreachable!("proxy runs until interrupted")
+        }
         _ => session_command(cli, config).await,
     }
 }

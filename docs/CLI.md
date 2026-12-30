@@ -109,5 +109,11 @@ in-memory sessions are reported lost — there is no silent reconnect.
 
 ```sh
 4d-debugger mcp              # stdio MCP server
-4d-debugger proxy            # optional DAP proxy (not yet implemented)
+4d-debugger proxy --listen 127.0.0.1:19816   # optional DAP proxy
 ```
+
+The proxy accepts standard DAP clients (Content-Length framing) on a
+loopback TCP endpoint and forwards supported requests to the
+daemon-owned session, streaming events back as DAP events. Global
+`--host`/`--port`/`--session` flags supply defaults for `attach`;
+`initialize` and `configurationDone` are answered locally.

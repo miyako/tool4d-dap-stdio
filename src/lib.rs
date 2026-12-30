@@ -6,5 +6,6 @@ pub mod dap;
 pub mod diagnostics;
 pub mod mcp;
 pub mod process;
+pub mod proxy;
 pub mod scenario;
 pub mod transport;

@@ -75,6 +75,11 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
             }
             Ok(json!({ "cleared": sources }))
         }
+        "breakpoints.setExceptionBreakpoints" => {
+            let s = resolve_session(state, params).await?;
+            let filters = params.get("filters").cloned().unwrap_or(json!([]));
+            Ok(s.set_exception_breakpoints(filters).await?)
+        }
         "breakpoints.remove" => {
             let s = resolve_session(state, params).await?;
             let source = req_str(params, "source")?;

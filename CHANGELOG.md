@@ -27,5 +27,11 @@ Initial implementation of the DESIGN.md v0.2 architecture:
 - Config: TOML + env layering, security policy gates.
 
 Not yet implemented / unverified: real 4D transport (Phase 0), WebSocket
-launch readiness, optional DAP proxy, HTTP/SSE service, source mappings
-enforcement, permission profiles beyond the config gates.
+launch readiness, HTTP/SSE service, source mappings enforcement,
+permission profiles beyond the config gates.
+
+## Unreleased
+
+- Optional local DAP proxy (`4d-debugger proxy --listen ...`): standard
+  Content-Length-framed DAP over loopback TCP, forwarding supported
+  commands to the daemon and streaming events back as DAP events.
