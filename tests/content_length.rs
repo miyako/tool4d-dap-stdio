@@ -11,10 +11,29 @@ async fn echo_server() -> (String, tokio::task::JoinHandle<()>) {
     let addr = listener.local_addr().unwrap().to_string();
     let handle = tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
-        let mut buf = vec![0u8; 65536];
-        // Read one framed message, echo it back verbatim.
-        let n = sock.read(&mut buf).await.unwrap();
-        sock.write_all(&buf[..n]).await.unwrap();
+        // Read one complete framed message (headers + declared body),
+        // then echo it back verbatim.
+        let mut buf = Vec::with_capacity(8192);
+        let mut chunk = [0u8; 8192];
+        let mut header_end = None;
+        let mut content_length = 0usize;
+        while header_end.is_none() || buf.len() < header_end.unwrap() + content_length {
+            let n = sock.read(&mut chunk).await.unwrap();
+            assert!(n > 0, "connection closed mid-message");
+            buf.extend_from_slice(&chunk[..n]);
+            if header_end.is_none() {
+                if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
+                    header_end = Some(pos + 4);
+                    let header = String::from_utf8_lossy(&buf[..pos]);
+                    for line in header.lines() {
+                        if let Some(rest) = line.strip_prefix("Content-Length:") {
+                            content_length = rest.trim().parse().unwrap();
+                        }
+                    }
+                }
+            }
+        }
+        sock.write_all(&buf).await.unwrap();
         sock.flush().await.unwrap();
     });
     (addr, handle)
@@ -36,6 +55,12 @@ async fn content_length_roundtrip() {
     assert_eq!(msg.kind, MessageKind::Request);
     assert_eq!(msg.command.as_deref(), Some("initialize"));
     server.await.unwrap();
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|w| w == needle)
 }
 
 #[tokio::test]
