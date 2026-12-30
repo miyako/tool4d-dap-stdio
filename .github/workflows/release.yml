@@ -67,10 +67,13 @@ jobs:
             -s -k "$KEYCHAIN_PASSWORD" "$keychain" >/dev/null
           security list-keychains -d user -s "$keychain"
 
+          identity_count="$(security find-identity -v -p codesigning "$keychain" |
+            grep -c '"Developer ID Application:')"
           identity="$(security find-identity -v -p codesigning "$keychain" |
-            awk '/"Developer ID Application:"/{print $2}')"
-          [[ "$identity" =~ ^[A-Fa-f0-9]{40}$ ]] || {
-            echo "Expected one valid Developer ID Application identity"
+            awk '/"Developer ID Application:"/{print $2; exit}' | tr -d '[:space:]')"
+          echo "Captured identity: ${identity:-<none>} ($identity_count match(es))"
+          [[ "$identity_count" == "1" && "$identity" =~ ^[A-Fa-f0-9]{40}$ ]] || {
+            echo "Expected exactly one valid Developer ID Application identity"
             security find-identity -v -p codesigning "$keychain" || true
             exit 1
           }
