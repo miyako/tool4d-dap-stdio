@@ -39,6 +39,11 @@ permission profiles beyond the config gates.
   `arguments`; `configurationDone` was never sent after the handshake;
   initialize capabilities were read from a nested key instead of the
   flat response body.
+- Stopped-state live verification on 4D Server 21.2: breakpoint hits,
+  `stackTrace`/`scopes`/`variables`/`evaluate`, `next`, `stepOut`
+  (cross-method), stop-generation tracking, and `breakpoints remove`.
+  Fixed: stored breakpoints now merge requested line/condition metadata
+  because the adapter returns bare `{"verified": true}` entries.
 - Source mappings (§16.2): `[[source_mappings]]` translate local↔remote
   paths at the daemon boundary — outbound breakpoint sources are mapped
   to remote paths, inbound breakpoint/stack-trace paths gain a
