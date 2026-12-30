@@ -9,7 +9,7 @@ an MCP client and the CLI operate on the same authoritative session.
 | Tool | Daemon RPC |
 |---|---|
 | `debug_attach` | `session.attach` |
-| `debug_launch` | `session.launch_stdio` |
+| `debug_launch` | `session.launch` (`transport:"tcp"`, the real 4D flow — requires `project`) or `session.launch_stdio` (`transport:"stdio"`) |
 | `debug_disconnect` | `session.disconnect` |
 | `debug_status` / `debug_capabilities` | `session.status` / `session.capabilities` |
 | `debug_set_breakpoints` / `debug_list_breakpoints` / `debug_clear_breakpoints` | `breakpoints.*` |

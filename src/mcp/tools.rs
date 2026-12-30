@@ -16,16 +16,21 @@ pub fn tool_definitions() -> Value {
             },
             "additionalProperties": true
         })),
-        tool("debug_launch", "Launch a 4D executable with DAP over stdio", json!({
+        tool("debug_launch", "Launch a 4D target: 'tcp' spawns `<server> --project <p> --dap` and attaches to the Content-Length DAP listener (the real 4D flow); 'stdio' treats the executable itself as a DAP server", json!({
             "type": "object",
             "properties": {
                 "executable": { "type": "string" },
+                "project": { "type": "string", "description": "Path to .4DProject (required for transport=tcp)" },
+                "transport": { "type": "string", "enum": ["tcp", "stdio"], "default": "tcp" },
                 "args": { "type": "array", "items": { "type": "string" } },
                 "env": { "type": "object" },
                 "cwd": { "type": "string" },
+                "host": { "type": "string", "default": "127.0.0.1" },
+                "port": { "type": "integer" },
+                "envelope": { "type": "string", "enum": ["raw", "dap-field", "auto"] },
                 "dap": { "type": "boolean", "default": true },
                 "dapCommand": { "type": "string", "enum": ["attach", "launch"] },
-                "timeoutMs": { "type": "integer", "default": 15000 }
+                "timeoutMs": { "type": "integer", "default": 60000 }
             },
             "required": ["executable"],
             "additionalProperties": false
@@ -216,7 +221,20 @@ pub async fn dispatch_tool(
 ) -> Result<Value, String> {
     let method = match name {
         "debug_attach" => "session.attach",
-        "debug_launch" => "session.launch_stdio",
+        "debug_launch" => {
+            // TCP launch is the confirmed real-4D flow; stdio stays for
+            // adapters that speak DAP on their own pipes.
+            if args
+                .get("transport")
+                .and_then(|v| v.as_str())
+                .map(|t| t == "stdio")
+                .unwrap_or(false)
+            {
+                "session.launch_stdio"
+            } else {
+                "session.launch"
+            }
+        }
         "debug_disconnect" => "session.disconnect",
         "debug_status" => "session.status",
         "debug_capabilities" => "session.capabilities",
