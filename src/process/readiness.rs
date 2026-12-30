@@ -69,12 +69,18 @@ pub const DEFAULT_DEBUGGER_PORT: u16 = 19815;
 /// extension assumes relative to the workspace folder).
 pub fn debugger_port_from_project(project: &str) -> Option<u16> {
     let project_path = std::path::Path::new(project);
-    let mut candidates = vec![
-        project_path.join("Project/Sources/settings.4DSettings"),
-    ];
+    let mut candidates = Vec::new();
     if let Some(parent) = project_path.parent() {
+        // Modern layout: `Project/X.4DProject` + `Project/Sources/`.
+        candidates.push(parent.join("Sources/settings.4DSettings"));
+        // Bundle layout and workspace-relative layout used by the
+        // reference extension.
         candidates.push(parent.join("Project/Sources/settings.4DSettings"));
+        if let Some(grandparent) = parent.parent() {
+            candidates.push(grandparent.join("Project/Sources/settings.4DSettings"));
+        }
     }
+    candidates.push(project_path.join("Project/Sources/settings.4DSettings"));
     for path in candidates {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;

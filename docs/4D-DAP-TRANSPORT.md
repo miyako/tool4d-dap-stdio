@@ -37,6 +37,28 @@ implements the confirmed flow: spawn `--project <p> --dap`, wait for
 Envelope modes (`--envelope`): `raw` (bare DAP — expected for real 4D),
 `dap-field`, `auto` (default; bare DAP wins when `seq`+`type` are present).
 
+## Live verification attempt (Phase 0b, partial)
+
+`4d-debugger launch` was exercised against the locally installed
+`tool4d` (4D 21 R5) and the `4d-demo-coffee-roastery-ai` /
+`4d-demo-calibra-ai` projects:
+
+- `tool4d --help` confirms `--project`, `--dap`, `--lsp`,
+  `--skip-onstartup`, `--dataless`, `--create-data` flags.
+- Without a data file, tool4d exits with
+  `Data file ... doesn't exist` — `--create-data` or `-d` is required
+  for these projects.
+- With `--create-data`, tool4d builds indexes and runs `On Startup`,
+  which opens a UI `DIALOG`; headless tool4d then exits (code 0) without
+  ever opening port 19815 or printing `DAP_READY`. `--skip-onstartup`
+  also exits immediately on these projects.
+- Conclusion so far: `tool4d` appears to be an ephemeral application
+  runner — it stays alive only while the project has resident work.
+  Live DAP verification likely needs either a project that remains
+  resident (console/service-style, or a startup method that blocks) or
+  the separate **4D Server** product, which is a persistent service.
+  This is a project-selection issue, not a transport issue.
+
 ## Still open (needs live capture, Phase 0b)
 
 1. Exact DAP `attach`/`launch` arguments the 4D server expects
