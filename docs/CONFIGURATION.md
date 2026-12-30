@@ -43,6 +43,10 @@ profile = "full-control"
 enabled = true
 # path = ""               # default: <state dir>/audit.jsonl
 
+[service]
+# Optional HTTP/SSE API bind address (loopback only by default).
+# http_bind = "127.0.0.1:19816"
+
 [[source_mappings]]
 remote = "/server/work/Project"
 local = "/Users/me/work/Project"

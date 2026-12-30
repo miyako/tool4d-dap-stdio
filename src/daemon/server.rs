@@ -108,6 +108,27 @@ pub async fn serve(config: crate::config::Config) -> Result<()> {
         allow_process_launch: config.security.allow_process_launch,
     });
 
+    // Optional HTTP/SSE service (§14). Loopback-only unless remote hosts
+    // are explicitly allowed.
+    if let Some(addr) = &config.service.http_bind {
+        let host = addr.rsplit_once(':').map(|(h, _)| h).unwrap_or("");
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let local = matches!(host, "127.0.0.1" | "localhost" | "::1");
+        if !local && !config.security.allow_remote_hosts {
+            return Err(BridgeError::new(
+                ErrorCode::ConfigInvalid,
+                format!("http bind '{addr}' is not loopback; set security.allow_remote_hosts to override"),
+            ));
+        }
+        let st = state.clone();
+        let addr = addr.clone();
+        tokio::spawn(async move {
+            if let Err(e) = crate::http::run_http(st, &addr).await {
+                tracing::error!("http service stopped: {e}");
+            }
+        });
+    }
+
     // SIGINT/SIGTERM also request shutdown.
     {
         let state = state.clone();

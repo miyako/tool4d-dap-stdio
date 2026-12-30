@@ -97,8 +97,15 @@ Evaluation may execute code in the debuggee; it is policy-gated
 ```sh
 4d-debugger daemon status|start|stop
 4d-debugger doctor [--executable PATH]
-4d-debugger serve            # foreground daemon
+4d-debugger serve [--http 127.0.0.1:19816]   # foreground daemon (+ HTTP API)
 ```
+
+`serve --http` additionally exposes the HTTP/SSE API (§14): `/health`,
+`/sessions` CRUD, `/capabilities`, `/breakpoints`, `/threads`, `/stack`,
+`/scopes`, `/variables`, `/evaluate`, execution controls, and
+`/sessions/{id}/events` (SSE). Loopback-only unless
+`security.allow_remote_hosts` is set. Equivalent config:
+`[service] http_bind = "127.0.0.1:19816"`.
 
 Session commands auto-start the daemon when needed. If the daemon dies, its
 in-memory sessions are reported lost — there is no silent reconnect.

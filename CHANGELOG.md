@@ -32,6 +32,11 @@ permission profiles beyond the config gates.
 
 ## Unreleased
 
+- Optional HTTP/SSE service (§14, Phase 6): `serve --http <addr>` or
+  `[service] http_bind` exposes `/health`, `/sessions` CRUD,
+  capabilities/breakpoints/inspect/execution endpoints, and an SSE event
+  feed — all delegating to the same daemon RPC dispatch as CLI/MCP.
+  Loopback-only unless `allow_remote_hosts`.
 - Daemon-enforced permission profiles (§15.3): `[permissions] profile`
   config, `--profile` client request, `PERMISSION_DENIED` on violation,
   effective = min(server, client).

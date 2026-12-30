@@ -15,6 +15,7 @@ pub struct Config {
     pub security: SecurityConfig,
     pub permissions: PermissionsConfig,
     pub audit: AuditConfig,
+    pub service: ServiceConfig,
     #[serde(default)]
     pub source_mappings: Vec<SourceMapping>,
 }
@@ -87,6 +88,21 @@ impl Default for AuditConfig {
     }
 }
 
+/// Optional HTTP/SSE service binding (§14). `None` disables the service.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServiceConfig {
+    /// e.g. `"127.0.0.1:19816"`. Loopback only unless
+    /// `security.allow_remote_hosts` is set.
+    pub http_bind: Option<String>,
+}
+
+impl Default for ServiceConfig {
+    fn default() -> Self {
+        Self { http_bind: None }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceMapping {
     pub remote: String,
@@ -143,6 +159,7 @@ impl Default for Config {
             security: SecurityConfig::default(),
             permissions: PermissionsConfig::default(),
             audit: AuditConfig::default(),
+            service: ServiceConfig::default(),
             source_mappings: Vec::new(),
         }
     }
@@ -231,6 +248,7 @@ struct ConfigFile {
     security: Option<SecuritySection>,
     permissions: Option<PermissionsSection>,
     audit: Option<AuditSection>,
+    service: Option<ServiceSection>,
     source_mappings: Option<Vec<SourceMapping>>,
 }
 
@@ -274,6 +292,11 @@ struct AuditSection {
     path: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct ServiceSection {
+    http_bind: Option<String>,
+}
+
 impl ConfigFile {
     fn apply(self, config: &mut Config) {
         if let Some(c) = self.connection {
@@ -303,6 +326,9 @@ impl ConfigFile {
         if let Some(a) = self.audit {
             if let Some(v) = a.enabled { config.audit.enabled = v; }
             if let Some(v) = a.path { config.audit.path = Some(v); }
+        }
+        if let Some(s) = self.service {
+            if let Some(v) = s.http_bind { config.service.http_bind = Some(v); }
         }
         if let Some(m) = self.source_mappings { config.source_mappings = m; }
     }

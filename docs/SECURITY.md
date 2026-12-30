@@ -6,8 +6,9 @@
   or a loopback-only TCP port on other platforms. It is never exposed on a
   public interface.
 - Remote debugger hosts require `security.allow_remote_hosts = true`.
-- The optional HTTP service (not yet implemented) must remain loopback-only
-  by default and must never proxy the raw 4D endpoint.
+- The optional HTTP/SSE service (`serve --http`) binds loopback only by
+  default; non-loopback binds require `security.allow_remote_hosts` and
+  it never proxies the raw 4D endpoint.
 
 ## Authentication
 

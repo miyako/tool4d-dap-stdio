@@ -4,6 +4,7 @@ pub mod config;
 pub mod core;
 pub mod daemon;
 pub mod dap;
+pub mod http;
 pub mod diagnostics;
 pub mod mcp;
 pub mod process;

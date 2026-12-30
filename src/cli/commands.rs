@@ -191,7 +191,11 @@ pub enum Command {
     /// Run the MCP server on stdio
     Mcp,
     /// Run the daemon in the foreground
-    Serve,
+    Serve {
+        /// Also serve the HTTP/SSE API on this address (loopback only)
+        #[arg(long)]
+        http: Option<String>,
+    },
     /// Run the optional local DAP proxy (Content-Length framing over TCP)
     Proxy {
         /// Listen address (loopback only)
@@ -387,11 +391,14 @@ async fn async_main(cli: Cli) -> i32 {
             return output::render(&env, &cli.global.format, cli.global.quiet);
         }
     };
-    let config = apply_global_overrides(config, &cli.global);
+    let mut config = apply_global_overrides(config, &cli.global);
 
     match &cli.command {
-        Command::Serve => {
-            return match crate::daemon::server::serve(config.clone()).await {
+        Command::Serve { http } => {
+            if let Some(addr) = http {
+                config.service.http_bind = Some(addr.clone());
+            }
+            return match crate::daemon::server::serve(config).await {
                 Ok(()) => 0,
                 Err(e) => {
                     eprintln!("{e}");
@@ -482,7 +489,7 @@ fn command_label(cmd: &Command) -> &'static str {
         Command::Wait { .. } => "wait",
         Command::Snapshot => "snapshot",
         Command::Mcp => "mcp",
-        Command::Serve => "serve",
+        Command::Serve { .. } => "serve",
         Command::Proxy { .. } => "proxy",
     }
 }
