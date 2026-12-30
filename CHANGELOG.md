@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased
+
+Fixes for issues #2–#7 reported against 0.2.0:
+
+- **#2 Breakpoint line offset**: the 4D adapter's method line table
+  reserves up to two header lines absent from the source file, so
+  breakpoints bound ~2 lines early (or never). The daemon now
+  compensates per `.4dm` source — offset 0 when line 1 is
+  `//%attributes`, 1 when `#DECLARE` appears in the first two lines,
+  otherwise 2 (verified live on 4D Server 21.2). Compensation applies
+  on the wire only; stored breakpoints stay in file-accurate lines.
+- **#3 Stale wait cursor**: `events.list`, `events.wait`,
+  `execution.waitForStop`, and `execution.* --wait` now default `after`
+  to the session's latest event id at call time (captured *before* the
+  resume request for `--wait`) instead of 0, which returned the
+  session's first retained event.
+- **#4 Status after continue**: the adapter never emits `continued`;
+  a successful `continue`/step request now marks the session running
+  immediately instead of leaving `stopped: true` until restart.
+- **#5 Evaluate without frame**: while stopped, `inspect.evaluate`
+  without `frameId` now defaults to the top stack frame of the stopped
+  thread (clear error if no frame is available) instead of returning an
+  empty result with `ok: true`.
+- **#6 Scenario launch**: `target.project` now calls `session.launch`
+  (spawn `<exe> --project <p> --dap` + TCP attach) like the CLI
+  `launch --transport tcp` path instead of `session.launch_stdio` with
+  empty args; `target.executable` alone keeps stdio launch; scenario
+  attach defaults to `tcp` on port 19815.
+- **#7 Stale transport docs/defaults**: MCP `debug_attach` schema and
+  the daemon `session.attach` fallback now default to `tcp`
+  (Content-Length DAP — the confirmed real transport); TROUBLESHOOTING
+  updated (tcp launch flow, port derivation, breakpoint offset note).
+
 ## 0.1.0 — 2026-12-30
 
 Initial implementation of the DESIGN.md v0.2 architecture:

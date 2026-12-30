@@ -35,9 +35,76 @@ pub async fn run_scenario(scenario: &Scenario, client: &DaemonClient) -> Result<
     let mut session_id: Option<String> = None;
     let mut failure: Option<String> = None;
 
-    // Optional target setup: attach or launch before steps.
+    // Optional target setup: launch or attach before steps.
     if let Some(target) = &scenario.file.target {
-        if let Some(exe) = &target.executable {
+        // `project` selects the real 4D flow: spawn
+        // `<executable> --project <p> --dap` and attach to the
+        // Content-Length DAP listener (same as `launch --transport tcp`).
+        if let Some(project) = &target.project {
+            let Some(exe) = &target.executable else {
+                failure =
+                    Some("target.project requires target.executable (the 4D Server binary)".into());
+                results.push(StepResult {
+                    index: 0,
+                    action: "launch".into(),
+                    ok: false,
+                    detail: None,
+                    error: failure.clone(),
+                });
+                return Ok(ScenarioResult {
+                    schema_version: 1,
+                    ok: false,
+                    steps: results,
+                    session_id,
+                    failure,
+                });
+            };
+            match client
+                .call(
+                    "session.launch",
+                    json!({
+                        "executable": exe,
+                        "project": project,
+                        "args": [],
+                        "transport": "tcp",
+                        "timeoutMs": 60000,
+                    }),
+                )
+                .await
+            {
+                Ok(status) => {
+                    session_id = status
+                        .get("session_id")
+                        .or_else(|| status.get("sessionId"))
+                        .and_then(|v| v.as_str())
+                        .map(String::from);
+                    results.push(StepResult {
+                        index: 0,
+                        action: "launch".into(),
+                        ok: true,
+                        detail: Some(status),
+                        error: None,
+                    });
+                }
+                Err(e) => {
+                    failure = Some(format!("launch failed: {}", e.message));
+                    results.push(StepResult {
+                        index: 0,
+                        action: "launch".into(),
+                        ok: false,
+                        detail: None,
+                        error: Some(e.message),
+                    });
+                    return Ok(ScenarioResult {
+                        schema_version: 1,
+                        ok: false,
+                        steps: results,
+                        session_id,
+                        failure,
+                    });
+                }
+            }
+        } else if let Some(exe) = &target.executable {
             match client
                 .call(
                     "session.launch_stdio",
@@ -83,13 +150,12 @@ pub async fn run_scenario(scenario: &Scenario, client: &DaemonClient) -> Result<
                 }
             }
         } else if let Some(att) = &target.attach {
-            let mut params = json!({ "transport": "websocket" });
+            // The real 4D adapter speaks Content-Length DAP over TCP.
+            let mut params = json!({ "transport": "tcp" });
             if let Some(h) = &att.host {
                 params["host"] = json!(h);
             }
-            if let Some(p) = att.port {
-                params["port"] = json!(p);
-            }
+            params["port"] = json!(att.port.unwrap_or(19815));
             match client.call("session.attach", params).await {
                 Ok(status) => {
                     session_id = status

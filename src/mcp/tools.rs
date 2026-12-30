@@ -13,7 +13,7 @@ pub fn tool_definitions() -> Value {
                     "host": { "type": "string", "default": "127.0.0.1" },
                     "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
                     "serverPort": { "type": "integer" },
-                    "transport": { "type": "string", "enum": ["websocket", "tcp"], "default": "websocket" },
+                    "transport": { "type": "string", "enum": ["tcp", "websocket", "tcp-lines", "stdio"], "default": "tcp" },
                     "envelope": { "type": "string", "enum": ["raw", "dap-field", "auto"] },
                     "timeoutMs": { "type": "integer", "minimum": 100, "default": 15000 }
                 },

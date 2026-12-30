@@ -395,15 +395,38 @@ impl DebugSession {
         Ok(())
     }
 
-    pub async fn set_breakpoints(&self, source_path: &str, points: Vec<Value>) -> Result<Value> {
+    /// `line_offset` compensates adapter-side line-table shifts (the 4D
+    /// adapter reserves up to two method-header lines, issue #2). It is
+    /// applied to the wire request only; stored breakpoints stay in
+    /// file-accurate line space so list/remove round-trip cleanly.
+    pub async fn set_breakpoints(
+        &self,
+        source_path: &str,
+        points: Vec<Value>,
+        line_offset: u64,
+    ) -> Result<Value> {
         self.require_active().await?;
+        let wire_points: Vec<Value> = if line_offset == 0 {
+            points.clone()
+        } else {
+            points
+                .iter()
+                .map(|p| {
+                    let mut p = p.clone();
+                    if let Some(l) = p.get("line").and_then(|v| v.as_u64()) {
+                        p["line"] = serde_json::json!(l + line_offset);
+                    }
+                    p
+                })
+                .collect()
+        };
         let body = self
             .dap
             .request_body(
                 commands::SET_BREAKPOINTS,
                 serde_json::json!({
                     "source": { "path": source_path },
-                    "breakpoints": points,
+                    "breakpoints": wire_points,
                 }),
                 self.request_timeout,
             )
@@ -539,9 +562,12 @@ impl DebugSession {
             Some(t) => serde_json::json!({ "threadId": t }),
             None => Value::Null,
         };
-        self.dap
+        let result = self
+            .dap
             .request_body(commands::CONTINUE, args, self.request_timeout)
-            .await
+            .await?;
+        self.note_resumed().await;
+        Ok(result)
     }
 
     pub async fn pause(&self, thread_id: Option<i64>) -> Result<Value> {
@@ -569,13 +595,29 @@ impl DebugSession {
 
     async fn step(&self, thread_id: i64, command: &str) -> Result<Value> {
         self.require_active().await?;
-        self.dap
+        let result = self
+            .dap
             .request_body(
                 command,
                 serde_json::json!({ "threadId": thread_id }),
                 self.request_timeout,
             )
-            .await
+            .await?;
+        self.note_resumed().await;
+        Ok(result)
+    }
+
+    /// The real 4D adapter never emits a `continued` event, so a
+    /// successful resume request is the only signal that execution
+    /// restarted (issue #4). A subsequent `stopped` event still flips
+    /// the state back through the normal event forwarder.
+    async fn note_resumed(&self) {
+        let mut inner = self.inner.write().await;
+        inner.execution.running = true;
+        inner.execution.stopped = false;
+        if inner.lifecycle == Lifecycle::Stopped {
+            inner.lifecycle = Lifecycle::Running;
+        }
     }
 
     /// Disconnect the DAP session. Never terminates the debuggee unless the

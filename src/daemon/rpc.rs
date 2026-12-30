@@ -87,8 +87,9 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
                 .ok_or_else(|| {
                     BridgeError::new(ErrorCode::InvalidArgument, "breakpoints must be an array")
                 })?;
-            let result = s.set_breakpoints(&remote, points.clone()).await?;
-            tracing::debug!(%remote, ?points, ?result, "breakpoints.set");
+            let offset = dap_line_offset(state, source).await;
+            let result = s.set_breakpoints(&remote, points.clone(), offset).await?;
+            tracing::debug!(%remote, ?points, ?result, offset, "breakpoints.set");
             Ok(result)
         }
         "breakpoints.list" => {
@@ -109,7 +110,7 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
                 None => s.breakpoint_sources().await,
             };
             for src in &sources {
-                s.set_breakpoints(src, Vec::new()).await?;
+                s.set_breakpoints(src, Vec::new(), 0).await?;
             }
             // Report local paths to the caller.
             let cleared: Vec<String> = sources
@@ -156,7 +157,8 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
                     }
                 }
             }
-            Ok(s.set_breakpoints(&remote, kept).await?)
+            let offset = dap_line_offset(state, source).await;
+            Ok(s.set_breakpoints(&remote, kept, offset).await?)
         }
         "execution.continue" => exec_control(state, params, ExecOp::Continue).await,
         "execution.pause" => exec_control(state, params, ExecOp::Pause).await,
@@ -202,23 +204,55 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
         "inspect.evaluate" => {
             let s = resolve_session(state, params).await?;
             let expression = req_str(params, "expression")?;
+            let mut frame_id = params.get("frameId").and_then(|v| v.as_i64());
+            // While stopped the 4D adapter requires a frameId and
+            // silently returns an empty result without one (issue #5).
+            // Default to the top stack frame of the stopped thread.
+            if frame_id.is_none() && s.status().await.execution.stopped {
+                let tid = s.status().await.execution.thread_id;
+                if let Some(tid) = tid
+                    && let Ok(stack) = s.stack_trace(tid).await
+                    && let Some(id) = stack
+                        .get("stackFrames")
+                        .and_then(|f| f.get(0))
+                        .and_then(|f| f.get("id"))
+                        .and_then(|v| v.as_i64())
+                {
+                    frame_id = Some(id);
+                }
+                if frame_id.is_none() {
+                    return Err(BridgeError::new(
+                        ErrorCode::InvalidArgument,
+                        "frameId is required: the debuggee is stopped but no stack frame is available",
+                    ));
+                }
+            }
             Ok(s.evaluate(
                 expression,
-                params.get("frameId").and_then(|v| v.as_i64()),
+                frame_id,
                 params.get("context").and_then(|v| v.as_str()),
             )
             .await?)
         }
         "events.list" => {
             let s = resolve_session(state, params).await?;
-            let after = params.get("after").and_then(|v| v.as_u64()).unwrap_or(0);
+            // An omitted `after` means "from now on", not "from the start
+            // of retained history" — otherwise wait-style callers get the
+            // session's first stale event back (issue #3).
+            let after = match params.get("after").and_then(|v| v.as_u64()) {
+                Some(a) => a,
+                None => s.last_event_id().await,
+            };
             let limit = params.get("limit").and_then(|v| v.as_u64()).unwrap_or(100) as usize;
             Ok(json!({ "events": s.events_since(after, limit).await }))
         }
         "events.wait" => {
             let s = resolve_session(state, params).await?;
             let kind = params.get("kind").and_then(|v| v.as_str());
-            let after = params.get("after").and_then(|v| v.as_u64()).unwrap_or(0);
+            let after = match params.get("after").and_then(|v| v.as_u64()) {
+                Some(a) => a,
+                None => s.last_event_id().await,
+            };
             let timeout = Duration::from_millis(
                 params
                     .get("timeoutMs")
@@ -230,7 +264,10 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
         }
         "execution.waitForStop" => {
             let s = resolve_session(state, params).await?;
-            let after = params.get("after").and_then(|v| v.as_u64()).unwrap_or(0);
+            let after = match params.get("after").and_then(|v| v.as_u64()) {
+                Some(a) => a,
+                None => s.last_event_id().await,
+            };
             let timeout = Duration::from_millis(
                 params
                     .get("timeoutMs")
@@ -256,6 +293,52 @@ fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
         .get(key)
         .and_then(|v| v.as_str())
         .ok_or_else(|| BridgeError::new(ErrorCode::InvalidArgument, format!("'{key}' is required")))
+}
+
+/// Lines to add to a requested breakpoint line before sending it to the
+/// 4D adapter (issue #2). Verified live against 4D Server 21.2 in
+/// interpreted mode: the adapter's method line table reserves up to two
+/// header lines, so a breakpoint requested at file line N binds at file
+/// line N-offset. The shift depends on the method's own header lines:
+///
+/// - first line `//%attributes ...`      -> offset 0 (covers both slots)
+/// - `#DECLARE` within the first 2 lines -> offset 1
+/// - anything else                       -> offset 2
+///
+/// Only `.4dm` sources are compensated; unreadable files get 0 (no
+/// adjustment) so non-4D sources are never shifted.
+async fn dap_line_offset(state: &DaemonState, source: &str) -> u64 {
+    if !source.to_ascii_lowercase().ends_with(".4dm") {
+        return 0;
+    }
+    // `source` is normally the caller-facing (local) path; when the
+    // caller passed a remote path directly, try its mapped local form.
+    let mut candidates = vec![source.to_string()];
+    if let Some(local) = state.source_map.to_local(source)
+        && local != source
+    {
+        candidates.push(local);
+    }
+    for path in candidates {
+        if let Ok(text) = tokio::fs::read_to_string(&path).await {
+            let mut lines = text.lines().map(str::trim_start);
+            let first = lines.next().unwrap_or("");
+            let second = lines.next().unwrap_or("");
+            return header_line_offset(first, second);
+        }
+    }
+    0
+}
+
+/// Pure classification behind [`dap_line_offset`], split out for tests.
+fn header_line_offset(first: &str, second: &str) -> u64 {
+    if first.starts_with("//%attributes") {
+        0
+    } else if first.starts_with("#DECLARE") || second.starts_with("#DECLARE") {
+        1
+    } else {
+        2
+    }
 }
 
 async fn resolve_session(state: &DaemonState, params: &Value) -> Result<Arc<DebugSession>> {
@@ -290,10 +373,11 @@ async fn session_attach(state: &DaemonState, params: &Value) -> Result<Value> {
         .unwrap_or_default();
     let attach_args = params.get("attach").cloned().unwrap_or_else(|| json!({}));
 
+    // `tcp` (Content-Length DAP) is the confirmed real-4D transport.
     let transport_kind = params
         .get("transport")
         .and_then(|v| v.as_str())
-        .unwrap_or("websocket");
+        .unwrap_or("tcp");
 
     let target = TargetInfo {
         kind: guess_kind(params),
@@ -618,6 +702,20 @@ enum ExecOp {
 async fn exec_control(state: &DaemonState, params: &Value, op: ExecOp) -> Result<Value> {
     let s = resolve_session(state, params).await?;
     let thread_id = params.get("threadId").and_then(|v| v.as_i64());
+    // For `--wait`, capture the event cursor *before* issuing the resume
+    // request; otherwise a fast stop could already be published by the
+    // time we look and the wait would skip the very event we want
+    // (issue #3).
+    let pre_after = if params
+        .get("waitForStop")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        && params.get("after").is_none()
+    {
+        Some(s.last_event_id().await)
+    } else {
+        None
+    };
     let result = match op {
         ExecOp::Continue => s.continue_exec(thread_id).await?,
         ExecOp::Pause => s.pause(thread_id).await?,
@@ -637,7 +735,11 @@ async fn exec_control(state: &DaemonState, params: &Value, op: ExecOp) -> Result
         .and_then(|v| v.as_bool())
         .unwrap_or(false)
     {
-        let after = params.get("after").and_then(|v| v.as_u64()).unwrap_or(0);
+        let after = params
+            .get("after")
+            .and_then(|v| v.as_u64())
+            .or(pre_after)
+            .unwrap_or(0);
         let timeout = Duration::from_millis(
             params
                 .get("timeoutMs")
@@ -743,5 +845,29 @@ fn annotate_stack(value: &mut Value, map: &crate::source_map::SourceMap) {
         if let Some(local) = map.to_local(&path) {
             source.insert("localPath".to_string(), json!(local));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::header_line_offset;
+
+    #[test]
+    fn breakpoint_line_offset_matches_live_4d_behavior() {
+        // Verified against 4D Server 21.2 (interpreted mode), issue #2.
+        assert_eq!(header_line_offset("//%attributes = {}", "var $a := 1"), 0);
+        assert_eq!(
+            header_line_offset("// comment", "#DECLARE() -> $r : Object"),
+            1
+        );
+        assert_eq!(
+            header_line_offset("#DECLARE() -> $r : Object", "var $a := 1"),
+            1
+        );
+        assert_eq!(header_line_offset("// comment", "var $a := 1"), 2);
+        assert_eq!(header_line_offset("var $a := 1", "var $b := 2"), 2);
+        // //%attributes is only recognized on the first line.
+        assert_eq!(header_line_offset("// comment", "//%attributes = {}"), 2);
+        assert_eq!(header_line_offset("", ""), 2);
     }
 }
