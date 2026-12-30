@@ -185,6 +185,7 @@ pub async fn serve(config: crate::config::Config) -> Result<()> {
     for session in state.manager.list().await {
         session.shutdown().await;
     }
+    #[cfg(unix)]
     let _ = tokio::fs::remove_file(&ipc::socket_path()).await;
     let _ = tokio::fs::remove_file(&id_path).await;
     Ok(())

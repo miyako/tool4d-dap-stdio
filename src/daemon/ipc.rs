@@ -198,7 +198,7 @@ pub fn state_dir() -> PathBuf {
         if let Ok(local) = std::env::var("LOCALAPPDATA") {
             return PathBuf::from(local).join("4d-debugger");
         }
-        return PathBuf::from(std::env::temp_dir()).join("4d-debugger");
+        return std::env::temp_dir().join("4d-debugger");
     }
     #[allow(unreachable_code)]
     PathBuf::from("/tmp/4d-debugger")
