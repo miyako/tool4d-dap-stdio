@@ -57,6 +57,8 @@ Target: `/Applications/4D 21.2/4D Server.app` +
 | `threads` | real thread: `id 3, "AdminWorker", channelID -1` |
 | `disconnect` | clean; server stays resident and accepts a new DAP client |
 | second concurrent client | rejected at `initialize` ("could not open debugger — already in use", JA message) |
+| `evaluate` while running | **accepted** — returns a result; this is how the reference extension's "Attach and Run" triggers project code. Bridge `evaluate` therefore requires only an active session, not a stopped one |
+| breakpoint hit | observed once: `evaluate`-triggered `CR_Seed()` produced `stopped {reason:"breakpoint", threadId:5}` after `setBreakpoints` verified. Reproduction is timing-sensitive (evaluate executes asynchronously); stopped-state inspection flows remain structurally implemented but need a reliably executing target for full live coverage |
 
 Wire format confirmed empirically: bare DAP JSON, `Content-Length`
 framing, `raw` envelope — no `dap-field` wrapping.
@@ -93,6 +95,9 @@ opening port 19815 — `tool4d` is an ephemeral runner. The persistent
 3. Authentication/authorization requirements, remote vs local behavior.
 4. Detach semantics vs. debuggee termination (`terminate`/`disconnect`
    request arguments).
-5. Stopped-state flows (`stackTrace`, `scopes`, `evaluate`, stepping)
-   need a debuggee actually executing project code — verified
-   structurally but not yet observed hitting a live breakpoint.
+5. Stopped-state flows (`stackTrace`, `scopes`, `variables`, stepping)
+   were exercised against the fake adapter but only partially against
+   the live server — one breakpoint hit was observed via an
+   `evaluate`-triggered method, but reliably reproducing a stopped
+   debuggee needs a project that executes code on demand (e.g. a
+   long-running startup method or client-driven execution).

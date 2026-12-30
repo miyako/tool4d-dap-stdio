@@ -486,7 +486,12 @@ impl DebugSession {
         frame_id: Option<i64>,
         context: Option<&str>,
     ) -> Result<Value> {
-        self.require_stopped().await?;
+        // Unlike stack/scope inspection, `evaluate` does not require a
+        // stopped debuggee: the real 4D adapter accepts it while running
+        // (verified live — this is also how the reference extension's
+        // "Attach and Run" triggers project code). Arbitrary code
+        // execution is gated by the daemon-side allow_evaluate profile.
+        self.require_active().await?;
         let mut args = serde_json::json!({ "expression": expression });
         if let Some(f) = frame_id {
             args["frameId"] = Value::from(f);
