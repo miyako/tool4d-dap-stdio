@@ -7,7 +7,7 @@ use crate::daemon::ipc::DaemonClient;
 /// Delegates all session operations to the daemon so CLI and MCP share one
 /// authoritative session (DESIGN.md §11, §13A).
 pub async fn run_mcp_stdio() -> crate::core::errors::Result<()> {
-    let client = DaemonClient::connect_or_start().await?;
+    let client = DaemonClient::connect_or_start_as("mcp").await?;
     let stdin = tokio::io::stdin();
     let mut reader = tokio::io::BufReader::new(stdin);
     let stdout = tokio::io::stdout();

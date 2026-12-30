@@ -29,7 +29,7 @@ pub async fn run_proxy(
     })?;
     tracing::info!(%addr, "4d-debugger DAP proxy listening");
 
-    let client = DaemonClient::connect_or_start().await?;
+    let client = DaemonClient::connect_or_start_as("proxy").await?;
     loop {
         let (stream, peer) = listener.accept().await.map_err(|e| {
             BridgeError::new(ErrorCode::Internal, format!("accept failed: {e}"))

@@ -32,6 +32,14 @@ permission profiles beyond the config gates.
 
 ## Unreleased
 
+- Daemon-enforced permission profiles (§15.3): `[permissions] profile`
+  config, `--profile` client request, `PERMISSION_DENIED` on violation,
+  effective = min(server, client).
+- Server-side security gates: `allow_evaluate` / `allow_process_launch`
+  now enforced in daemon RPC dispatch, not just the CLI.
+- Audit trail (§15.6): JSONL audit log (`<state dir>/audit.jsonl`,
+  `[audit]` config) recording caller, method, session, outcome — never
+  parameters. Caller identity plumbed through IPC (`cli`/`mcp`/`proxy`).
 - Phase-0 static analysis of the official `4d-debugger` VS Code
   extension confirmed the real transport: TCP + standard DAP
   `Content-Length` framing, default port 19815

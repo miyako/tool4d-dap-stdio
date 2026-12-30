@@ -13,6 +13,8 @@ pub struct Config {
     pub process: ProcessConfig,
     pub output: OutputConfig,
     pub security: SecurityConfig,
+    pub permissions: PermissionsConfig,
+    pub audit: AuditConfig,
     #[serde(default)]
     pub source_mappings: Vec<SourceMapping>,
 }
@@ -54,6 +56,35 @@ pub struct SecurityConfig {
     pub allow_evaluate: bool,
     pub allow_process_launch: bool,
     pub allow_remote_hosts: bool,
+}
+
+/// Permission profile ceiling for the daemon (§15.3): `read-only` |
+/// `inspect` | `debug` | `full-control`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PermissionsConfig {
+    pub profile: String,
+}
+
+impl Default for PermissionsConfig {
+    fn default() -> Self {
+        Self { profile: "full-control".into() }
+    }
+}
+
+/// Audit trail settings (§15.6).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuditConfig {
+    pub enabled: bool,
+    /// Override path; default is `<state dir>/audit.jsonl`.
+    pub path: Option<String>,
+}
+
+impl Default for AuditConfig {
+    fn default() -> Self {
+        Self { enabled: true, path: None }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -110,6 +141,8 @@ impl Default for Config {
             process: ProcessConfig::default(),
             output: OutputConfig::default(),
             security: SecurityConfig::default(),
+            permissions: PermissionsConfig::default(),
+            audit: AuditConfig::default(),
             source_mappings: Vec::new(),
         }
     }
@@ -196,6 +229,8 @@ struct ConfigFile {
     process: Option<ProcessSection>,
     output: Option<OutputSection>,
     security: Option<SecuritySection>,
+    permissions: Option<PermissionsSection>,
+    audit: Option<AuditSection>,
     source_mappings: Option<Vec<SourceMapping>>,
 }
 
@@ -228,6 +263,17 @@ struct SecuritySection {
     allow_remote_hosts: Option<bool>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct PermissionsSection {
+    profile: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct AuditSection {
+    enabled: Option<bool>,
+    path: Option<String>,
+}
+
 impl ConfigFile {
     fn apply(self, config: &mut Config) {
         if let Some(c) = self.connection {
@@ -251,6 +297,13 @@ impl ConfigFile {
             if let Some(v) = s.allow_process_launch { config.security.allow_process_launch = v; }
             if let Some(v) = s.allow_remote_hosts { config.security.allow_remote_hosts = v; }
         }
+        if let Some(p) = self.permissions {
+            if let Some(v) = p.profile { config.permissions.profile = v; }
+        }
+        if let Some(a) = self.audit {
+            if let Some(v) = a.enabled { config.audit.enabled = v; }
+            if let Some(v) = a.path { config.audit.path = Some(v); }
+        }
         if let Some(m) = self.source_mappings { config.source_mappings = m; }
     }
 }
@@ -266,6 +319,12 @@ fn apply_env(config: &mut Config) {
     }
     if let Ok(v) = env("FOURD_DEBUGGER_TIMEOUT") {
         if let Ok(ms) = v.parse() { config.connection.timeout_ms = ms; }
+    }
+    if let Ok(v) = env("FOURD_DEBUGGER_PERMISSION_PROFILE") {
+        config.permissions.profile = v;
+    }
+    if let Ok(v) = env("FOURD_DEBUGGER_AUDIT") {
+        config.audit.enabled = matches!(v.as_str(), "1" | "true" | "yes" | "on");
     }
     if let Ok(v) = env("FOURD_DEBUGGER_LOG_LEVEL") {
         // Logging is initialized before config load in main; store nothing.
@@ -303,6 +362,7 @@ fn validate(config: &Config) -> Result<()> {
     ) {
         return Err(invalid(&format!("unknown transport '{}'", c.transport)));
     }
+    crate::security::PermissionProfile::parse(&config.permissions.profile)?;
     Ok(())
 }
 

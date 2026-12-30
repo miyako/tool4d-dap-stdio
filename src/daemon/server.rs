@@ -14,6 +14,13 @@ pub struct DaemonState {
     pub instance_id: String,
     pub token: String,
     pub shutdown_requested: AtomicBool,
+    /// Server-side permission ceiling (§15.3).
+    pub profile: crate::security::PermissionProfile,
+    /// Append-only audit trail (§15.6).
+    pub audit: crate::audit::AuditLog,
+    /// Security policy flags mirrored from config (§15.4).
+    pub allow_evaluate: bool,
+    pub allow_process_launch: bool,
 }
 
 pub struct DaemonInfo {
@@ -52,7 +59,7 @@ enum ListenerStream {
 }
 
 /// Run the daemon foreground loop until shutdown.
-pub async fn serve() -> Result<()> {
+pub async fn serve(config: crate::config::Config) -> Result<()> {
     let state_dir = ipc::state_dir();
     tokio::fs::create_dir_all(&state_dir)
         .await
@@ -83,11 +90,22 @@ pub async fn serve() -> Result<()> {
         let _ = std::fs::set_permissions(&id_path, std::fs::Permissions::from_mode(0o600));
     }
 
+    let profile = crate::security::PermissionProfile::parse(&config.permissions.profile)?;
+    let audit_path = config
+        .audit
+        .path
+        .as_ref()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(crate::audit::AuditLog::default_path);
     let state = Arc::new(DaemonState {
         manager: SessionManager::new(),
         instance_id: instance_id.clone(),
         token,
         shutdown_requested: AtomicBool::new(false),
+        profile,
+        audit: crate::audit::AuditLog::new(config.audit.enabled, Some(audit_path)),
+        allow_evaluate: config.security.allow_evaluate,
+        allow_process_launch: config.security.allow_process_launch,
     });
 
     // SIGINT/SIGTERM also request shutdown.
@@ -264,7 +282,53 @@ async fn process_request(state: &Arc<DaemonState>, request: IpcRequest) -> IpcRe
             }),
         };
     }
-    match rpc::dispatch(state, &request).await {
+    let caller = request.caller.clone().unwrap_or_else(|| "unknown".to_string());
+    let session_id = request
+        .params
+        .get("sessionId")
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let audit_denied = |state: &DaemonState, code: &str| {
+        state.audit.record(
+            &caller,
+            &request.method,
+            session_id.as_deref(),
+            "denied",
+            Some(code),
+        );
+    };
+
+    // Permission profile enforcement (§15.3): effective profile is the
+    // intersection of server policy and any client request.
+    let required = crate::security::PermissionProfile::required_for(&request.method);
+    let requested = match request.profile.as_deref() {
+        Some(p) => match crate::security::PermissionProfile::parse(p) {
+            Ok(profile) => Some(profile),
+            Err(e) => {
+                audit_denied(state, e.code.as_str());
+                return permission_error(request_id, e);
+            }
+        },
+        None => None,
+    };
+    let effective = crate::security::PermissionProfile::effective(state.profile, requested);
+    if required > effective {
+        audit_denied(state, ErrorCode::PermissionDenied.as_str());
+        return permission_error(
+            request_id,
+            BridgeError::new(
+                ErrorCode::PermissionDenied,
+                format!(
+                    "method '{}' requires '{}' profile; effective profile is '{}'",
+                    request.method,
+                    required.as_str(),
+                    effective.as_str()
+                ),
+            ),
+        );
+    }
+
+    let response = match rpc::dispatch(state, &request).await {
         Ok(result) => IpcResponse {
             protocol_version: IPC_PROTOCOL_VERSION,
             request_id,
@@ -279,6 +343,25 @@ async fn process_request(state: &Arc<DaemonState>, request: IpcRequest) -> IpcRe
             result: None,
             error: Some(IpcError::from(&e)),
         },
+    };
+    // Audit: method, caller, session, outcome — never parameters (§15.6).
+    state.audit.record(
+        &caller,
+        &request.method,
+        session_id.as_deref(),
+        if response.ok { "ok" } else { "error" },
+        response.error.as_ref().map(|e| e.code.as_str()),
+    );
+    response
+}
+
+fn permission_error(request_id: String, e: BridgeError) -> IpcResponse {
+    IpcResponse {
+        protocol_version: IPC_PROTOCOL_VERSION,
+        request_id,
+        ok: false,
+        result: None,
+        error: Some(IpcError::from(&e)),
     }
 }
 

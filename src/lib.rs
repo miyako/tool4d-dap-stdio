@@ -1,3 +1,4 @@
+pub mod audit;
 pub mod cli;
 pub mod config;
 pub mod core;
@@ -8,4 +9,5 @@ pub mod mcp;
 pub mod process;
 pub mod proxy;
 pub mod scenario;
+pub mod security;
 pub mod transport;

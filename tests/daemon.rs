@@ -9,7 +9,8 @@ async fn daemon_lifecycle_and_dispatch() {
     // --- daemon 1: ping, dispatch errors, shutdown ---
     let dir1 = tempfile::tempdir().unwrap();
     unsafe { std::env::set_var("FOURD_DEBUGGER_STATE_DIR", dir1.path()) };
-    let serve1 = tokio::spawn(tool4d_dap_stdio::daemon::server::serve());
+    let config = tool4d_dap_stdio::config::Config::default();
+    let serve1 = tokio::spawn(tool4d_dap_stdio::daemon::server::serve(config));
 
     let mut client = None;
     for _ in 0..100 {
@@ -35,6 +36,8 @@ async fn daemon_lifecycle_and_dispatch() {
         protocol_version: IPC_PROTOCOL_VERSION,
         request_id: "req_bad".into(),
         token: None,
+        caller: None,
+        profile: None,
         method: "ping".into(),
         params: json!({}),
     };

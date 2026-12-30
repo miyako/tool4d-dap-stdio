@@ -17,6 +17,23 @@ use crate::transport::{StdioSpec, TcpTransport, WebSocketTransport};
 /// Dispatch one IPC method call. Returns the JSON `result` payload.
 pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value> {
     let params = &request.params;
+    // Server-side security gates (§15.4); the CLI enforces the same rules
+    // client-side for early failure.
+    match request.method.as_str() {
+        "session.launch" | "session.launch_stdio" if !state.allow_process_launch => {
+            return Err(BridgeError::new(
+                ErrorCode::PermissionDenied,
+                "process launch disabled by security policy",
+            ))
+        }
+        "inspect.evaluate" if !state.allow_evaluate => {
+            return Err(BridgeError::new(
+                ErrorCode::PermissionDenied,
+                "evaluation disabled by security policy",
+            ))
+        }
+        _ => {}
+    }
     match request.method.as_str() {
         "ping" => Ok(json!({
             "instanceId": state.instance_id,

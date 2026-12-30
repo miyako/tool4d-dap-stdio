@@ -55,6 +55,8 @@ pub enum ErrorCode {
     StaleStop,
     #[serde(rename = "EVENT_HISTORY_GAP")]
     EventHistoryGap,
+    #[serde(rename = "PERMISSION_DENIED")]
+    PermissionDenied,
     #[serde(rename = "DAEMON_UNAVAILABLE")]
     DaemonUnavailable,
     #[serde(rename = "DAEMON_PROTOCOL_ERROR")]
@@ -85,6 +87,7 @@ impl ErrorCode {
             | Self::BreakpointUnverified
             | Self::EvaluationFailed => 7,
             Self::CapabilityUnsupported => 9,
+            Self::PermissionDenied => 1,
             Self::DebuggerOwnershipConflict | Self::DebuggerAlreadyAttached => 10,
             Self::ProcessStartFailed => 11,
             Self::ProcessExited => 12,
@@ -121,6 +124,7 @@ impl ErrorCode {
             Self::OperationCancelled => "OPERATION_CANCELLED",
             Self::StaleStop => "STALE_STOP",
             Self::EventHistoryGap => "EVENT_HISTORY_GAP",
+            Self::PermissionDenied => "PERMISSION_DENIED",
             Self::DaemonUnavailable => "DAEMON_UNAVAILABLE",
             Self::DaemonProtocolError => "DAEMON_PROTOCOL_ERROR",
             Self::Internal => "INTERNAL",

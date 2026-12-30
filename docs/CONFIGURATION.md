@@ -33,6 +33,16 @@ allow_evaluate = true
 allow_process_launch = true
 allow_remote_hosts = false
 
+[permissions]
+# Daemon-side ceiling: read-only | inspect | debug | full-control.
+# Clients may request a lower profile via --profile / IPC `profile`,
+# never a higher one.
+profile = "full-control"
+
+[audit]
+enabled = true
+# path = ""               # default: <state dir>/audit.jsonl
+
 [[source_mappings]]
 remote = "/server/work/Project"
 local = "/Users/me/work/Project"
@@ -42,8 +52,12 @@ local = "/Users/me/work/Project"
 
 `FOURD_DEBUGGER_HOST`, `FOURD_DEBUGGER_PORT`, `FOURD_DEBUGGER_SERVER_PORT`,
 `FOURD_DEBUGGER_TIMEOUT`, `FOURD_DEBUGGER_LOG_LEVEL`,
+`FOURD_DEBUGGER_PERMISSION_PROFILE`, `FOURD_DEBUGGER_AUDIT`,
 `FOURD_DEBUGGER_CONFIG`, `FOURD_DEBUGGER_STATE_DIR` (daemon state dir,
 tests/packaging), `FOURD_DEBUGGER_DAEMON_EXE` (auto-start override).
+
+Note: the daemon reads its config at `serve` start. Profile/security
+changes require `4d-debugger daemon stop` then a fresh auto-start.
 
 ## Daemon state
 

@@ -49,6 +49,13 @@ pub struct IpcRequest {
     pub request_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// Caller identity for audit (`cli`, `mcp`, `proxy`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<String>,
+    /// Client-requested permission profile; the daemon intersects it with
+    /// its own policy and never elevates (§15.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     pub method: String,
     #[serde(default)]
     pub params: Value,
@@ -254,31 +261,51 @@ pub struct DaemonClient {
     pub endpoint: IpcEndpoint,
     pub token: String,
     pub instance_id: String,
+    /// Caller identity recorded in the daemon audit trail.
+    pub caller: String,
+    /// Optional client-requested permission profile (§15.3).
+    pub profile: Option<String>,
 }
 
 impl DaemonClient {
     /// Connect to the recorded daemon, or start one on demand (§3.7).
     pub async fn connect_or_start() -> Result<Self> {
-        if let Some(client) = Self::connect_existing().await? {
-            return Ok(client);
-        }
-        Self::connect_or_start_inner().await
+        Self::connect_or_start_as("cli").await
     }
 
-    async fn connect_or_start_inner() -> Result<Self> {
-        if let Some(client) = Self::connect_existing().await? {
+    /// Connect or start with an explicit caller identity.
+    pub async fn connect_or_start_as(caller: &'static str) -> Result<Self> {
+        if let Some(mut client) = Self::connect_existing().await? {
+            client.caller = caller.to_string();
+            return Ok(client);
+        }
+        Self::connect_or_start_inner(caller).await
+    }
+
+    /// Set a client-requested permission profile for subsequent calls.
+    pub fn with_profile(mut self, profile: Option<String>) -> Self {
+        self.profile = profile;
+        self
+    }
+
+    async fn connect_or_start_inner(caller: &'static str) -> Result<Self> {
+        if let Some(mut client) = Self::connect_existing().await? {
+            client.caller = caller.to_string();
             return Ok(client);
         }
         start_daemon().await?;
         // Wait for the identity file to appear and the daemon to answer.
         for _ in 0..100 {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            if let Some(client) = Self::connect_existing().await? {
+            if let Some(mut client) = Self::connect_existing().await? {
+                client.caller = caller.to_string();
                 // Verify with a ping before declaring success.
                 let req = IpcRequest {
                     protocol_version: IPC_PROTOCOL_VERSION,
                     request_id: new_request_id(),
                     token: None,
+                    caller: Some(client.caller.clone()),
+                    profile: None,
                     method: "ping".to_string(),
                     params: Value::Null,
                 };
@@ -303,6 +330,8 @@ impl DaemonClient {
             endpoint,
             token: identity.token,
             instance_id: identity.instance_id,
+            caller: "cli".to_string(),
+            profile: None,
         }))
     }
 
@@ -312,6 +341,8 @@ impl DaemonClient {
             protocol_version: IPC_PROTOCOL_VERSION,
             request_id: new_request_id(),
             token: None,
+            caller: Some(self.caller.clone()),
+            profile: self.profile.clone(),
             method: method.to_string(),
             params,
         };
@@ -384,6 +415,7 @@ fn parse_error_code(code: &str) -> ErrorCode {
         "VARIABLE_REFERENCE_STALE" => VariableReferenceStale,
         "EVALUATION_FAILED" => EvaluationFailed,
         "CAPABILITY_UNSUPPORTED" => CapabilityUnsupported,
+        "PERMISSION_DENIED" => PermissionDenied,
         "OPERATION_CANCELLED" => OperationCancelled,
         "STALE_STOP" => StaleStop,
         "EVENT_HISTORY_GAP" => EventHistoryGap,

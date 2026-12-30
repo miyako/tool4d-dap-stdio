@@ -18,6 +18,7 @@
 -v, --verbose              Verbose diagnostics (stderr)
     --log-level <LEVEL>    error|warn|info|debug|trace
     --no-color             Disable colors
+    --profile <PROFILE>    read-only | inspect | debug | full-control
 ```
 
 `--port` takes precedence over `--server-port`. Stdout is machine-readable

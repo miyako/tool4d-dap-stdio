@@ -73,6 +73,10 @@ pub struct GlobalArgs {
     /// Disable terminal colors
     #[arg(long = "no-color", global = true)]
     pub no_color: bool,
+
+    /// Requested permission profile: read-only | inspect | debug | full-control
+    #[arg(long = "profile", global = true)]
+    pub profile: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -370,14 +374,24 @@ pub fn run(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 {
 async fn async_main(cli: Cli) -> i32 {
     init_logging(&cli.global);
 
-    // Commands that don't need config/daemon short-circuit first.
-    match &cli.command {
-        Command::Version => {
-            println!("4d-debugger {VERSION}");
-            return 0;
+    // Commands that don't need config short-circuit first.
+    if let Command::Version = &cli.command {
+        println!("4d-debugger {VERSION}");
+        return 0;
+    }
+
+    let config = match crate::config::load(cli.global.config.as_deref()) {
+        Ok(c) => c,
+        Err(e) => {
+            let env = Envelope::err("config", None, &e);
+            return output::render(&env, &cli.global.format, cli.global.quiet);
         }
+    };
+    let config = apply_global_overrides(config, &cli.global);
+
+    match &cli.command {
         Command::Serve => {
-            return match crate::daemon::server::serve().await {
+            return match crate::daemon::server::serve(config.clone()).await {
                 Ok(()) => 0,
                 Err(e) => {
                     eprintln!("{e}");
@@ -396,15 +410,6 @@ async fn async_main(cli: Cli) -> i32 {
         }
         _ => {}
     }
-
-    let config = match crate::config::load(cli.global.config.as_deref()) {
-        Ok(c) => c,
-        Err(e) => {
-            let env = Envelope::err("config", None, &e);
-            return output::render(&env, &cli.global.format, cli.global.quiet);
-        }
-    };
-    let config = apply_global_overrides(config, &cli.global);
 
     if let Command::Doctor { executable } = &cli.command {
         return doctor_command(&cli, &config, executable.as_deref()).await;
@@ -484,7 +489,7 @@ fn command_label(cmd: &Command) -> &'static str {
 
 async fn dispatch(cli: &Cli, config: &Config, _name: &str) -> Result<(Value, Option<String>)> {
     match &cli.command {
-        Command::Daemon { action } => daemon_action(action).await,
+        Command::Daemon { action } => daemon_action(action, cli).await,
         Command::Scenario { action } => scenario_action(action, cli).await,
         Command::Proxy { listen } => {
             crate::proxy::run_proxy(
@@ -521,7 +526,7 @@ async fn doctor_command(cli: &Cli, config: &Config, executable: Option<&str>) ->
     }
 }
 
-async fn daemon_action(action: &DaemonAction) -> Result<(Value, Option<String>)> {
+async fn daemon_action(action: &DaemonAction, cli: &Cli) -> Result<(Value, Option<String>)> {
     match action {
         DaemonAction::Status => {
             match DaemonClient::connect_existing().await? {
@@ -533,7 +538,7 @@ async fn daemon_action(action: &DaemonAction) -> Result<(Value, Option<String>)>
             }
         }
         DaemonAction::Start => {
-            let client = DaemonClient::connect_or_start().await?;
+            let client = daemon_client(cli).await?;
             Ok((json!({ "running": true, "instanceId": client.instance_id }), None))
         }
         DaemonAction::Stop => {
@@ -545,7 +550,7 @@ async fn daemon_action(action: &DaemonAction) -> Result<(Value, Option<String>)>
     }
 }
 
-async fn scenario_action(action: &ScenarioAction, _cli: &Cli) -> Result<(Value, Option<String>)> {
+async fn scenario_action(action: &ScenarioAction, cli: &Cli) -> Result<(Value, Option<String>)> {
     match action {
         ScenarioAction::Validate { file } => {
             let text = tokio::fs::read_to_string(file).await.map_err(|e| {
@@ -559,7 +564,7 @@ async fn scenario_action(action: &ScenarioAction, _cli: &Cli) -> Result<(Value, 
                 BridgeError::new(ErrorCode::InvalidArgument, format!("cannot read {}: {e}", file.display()))
             })?;
             let scenario = crate::scenario::Scenario::parse(&text)?;
-            let client = DaemonClient::connect_or_start().await?;
+            let client = daemon_client(cli).await?;
             let result = crate::scenario::run_scenario(&scenario, &client).await?;
             let session = result.session_id.clone();
             Ok((serde_json::to_value(&result).unwrap_or(Value::Null), session))
@@ -613,7 +618,7 @@ async fn session_command(cli: &Cli, config: &Config) -> Result<(Value, Option<St
                     output::invalid_arg(format!("invalid --attach JSON: {e}"))
                 })?;
             }
-            let client = DaemonClient::connect_or_start().await?;
+            let client = daemon_client(cli).await?;
             let data = client.call("session.attach", params).await?;
             let sid = Envelope::session_id_from(&data);
             Ok((data, sid))
@@ -647,7 +652,7 @@ async fn session_command(cli: &Cli, config: &Config) -> Result<(Value, Option<St
                     output::invalid_arg(format!("invalid --establish JSON: {e2}"))
                 })?;
             }
-            let client = DaemonClient::connect_or_start().await?;
+            let client = daemon_client(cli).await?;
             match transport.as_str() {
                 // Real 4D flow (Phase 0): spawn `<server> --project <p>
                 // --dap`, wait for the TCP DAP listener, attach over
@@ -710,7 +715,7 @@ async fn session_command(cli: &Cli, config: &Config) -> Result<(Value, Option<St
             params["kind"] = json!(event);
             params["timeoutMs"] = json!(timeout_ms);
             if let Some(a) = after { params["after"] = json!(a); }
-            let client = DaemonClient::connect_or_start().await?;
+            let client = daemon_client(cli).await?;
             let data = client.call("events.wait", params).await?;
             Ok((data, cli.global.session.clone()))
         }
@@ -718,16 +723,24 @@ async fn session_command(cli: &Cli, config: &Config) -> Result<(Value, Option<St
     }
 }
 
+/// Connect to the daemon as the `cli` caller, attaching any requested
+/// permission profile (§15.3).
+async fn daemon_client(cli: &Cli) -> Result<DaemonClient> {
+    Ok(DaemonClient::connect_or_start()
+        .await?
+        .with_profile(cli.global.profile.clone()))
+}
+
 async fn rpc_simple(cli: &Cli, config: &Config, method: &str) -> Result<(Value, Option<String>)> {
     let params = with_timeout(session_params(cli, config), cli, config);
-    let client = DaemonClient::connect_or_start().await?;
+    let client = daemon_client(cli).await?;
     let data = client.call(method, params).await?;
     let sid = Envelope::session_id_from(&data).or_else(|| cli.global.session.clone());
     Ok((data, sid))
 }
 
 async fn breakpoints_command(cli: &Cli, config: &Config, action: &BreakpointAction) -> Result<(Value, Option<String>)> {
-    let client = DaemonClient::connect_or_start().await?;
+    let client = daemon_client(cli).await?;
     let base = session_params(cli, config);
     let (method, mut params, label) = match action {
         BreakpointAction::Set { file, line, condition, hit_condition, log_message } => {
@@ -763,7 +776,7 @@ async fn breakpoints_command(cli: &Cli, config: &Config, action: &BreakpointActi
 }
 
 async fn execution_command(cli: &Cli, config: &Config, action: &ExecutionAction) -> Result<(Value, Option<String>)> {
-    let client = DaemonClient::connect_or_start().await?;
+    let client = daemon_client(cli).await?;
     let (method, mut params) = match action {
         ExecutionAction::Continue { thread, wait, timeout } => (
             "execution.continue",
@@ -812,7 +825,7 @@ fn exec_params(cli: &Cli, config: &Config, thread: Option<i64>, wait: bool, time
 }
 
 async fn inspect_command(cli: &Cli, config: &Config, action: &InspectAction) -> Result<(Value, Option<String>)> {
-    let client = DaemonClient::connect_or_start().await?;
+    let client = daemon_client(cli).await?;
     let base = session_params(cli, config);
     let (method, mut params) = match action {
         InspectAction::Threads => ("inspect.threads", json!({})),
@@ -862,7 +875,7 @@ async fn events_command(
     event: Option<String>,
     limit: usize,
 ) -> Result<(Value, Option<String>)> {
-    let client = DaemonClient::connect_or_start().await?;
+    let client = daemon_client(cli).await?;
     let mut cursor = after.unwrap_or(0);
     let mut collected: Vec<Value> = Vec::new();
 

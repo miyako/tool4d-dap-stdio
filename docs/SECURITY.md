@@ -25,8 +25,17 @@ permissions (DESIGN.md §13A.1).
 | `full-control` | + process launch |
 
 The effective profile is the intersection of server policy and request; a
-client cannot self-elevate. `security.allow_evaluate` and
-`security.allow_process_launch` gate the two side-effecting operations.
+client cannot self-elevate. Enforced **daemon-side** on every IPC call
+(`PERMISSION_DENIED`), with `security.allow_evaluate` and
+`security.allow_process_launch` mirrored as server-side gates.
+
+## Audit trail
+
+The daemon appends one JSON line per RPC to `<state dir>/audit.jsonl`
+(disable with `[audit] enabled = false`): timestamp, caller identity
+(`cli`/`mcp`/`proxy`), method, session id, outcome, and error code.
+Request parameters — including evaluated expressions and variable values —
+are never recorded (DESIGN.md §15.6).
 
 ## Data minimization
 
