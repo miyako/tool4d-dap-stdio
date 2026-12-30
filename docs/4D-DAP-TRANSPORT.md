@@ -1,10 +1,11 @@
 # 4D DAP Transport — Reconnaissance Status
 
-**Status: PARTIALLY VERIFIED (static analysis, Phase 0a).** The primary
-transport — TCP with standard DAP `Content-Length` framing on port 19815 —
-is now confirmed from the official `4d-debugger` VS Code extension
-(`4d.4d-debugger-0.0.3`, `dist/extension.js`). Live wire capture against a
-running 4D Server is still pending (Phase 0b).
+**Status: VERIFIED LIVE (Phase 0b complete).** The full flow — spawn
+`<4D Server> --project <path> --dap`, wait for readiness, attach over
+TCP with standard DAP `Content-Length` framing on port 19815 — was
+exercised end-to-end against a real **4D Server 21.2** on macOS, and
+breakpoint verification, thread enumeration, event capture, and
+capability negotiation all returned real adapter data.
 
 ## Confirmed facts (from the reference extension)
 
@@ -37,44 +38,61 @@ implements the confirmed flow: spawn `--project <p> --dap`, wait for
 Envelope modes (`--envelope`): `raw` (bare DAP — expected for real 4D),
 `dap-field`, `auto` (default; bare DAP wins when `seq`+`type` are present).
 
-## Live verification attempt (Phase 0b, partial)
+## Live verification (Phase 0b) — PASSED
 
-`4d-debugger launch` was exercised against the locally installed
-`tool4d` (4D 21 R5) and the `4d-demo-coffee-roastery-ai` /
-`4d-demo-calibra-ai` projects:
+Target: `/Applications/4D 21.2/4D Server.app` +
+`4d-demo-coffee-roastery-ai` (`CoffeeRoastery.4DProject`).
 
-- `tool4d --help` confirms `--project`, `--dap`, `--lsp`,
-  `--skip-onstartup`, `--dataless`, `--create-data` flags.
-- Without a data file, tool4d exits with
-  `Data file ... doesn't exist` — `--create-data` or `-d` is required
-  for these projects.
-- With `--create-data`, tool4d builds indexes and runs `On Startup`,
-  which opens a UI `DIALOG`; headless tool4d then exits (code 0) without
-  ever opening port 19815 or printing `DAP_READY`. `--skip-onstartup`
-  also exits immediately on these projects.
-- Conclusion so far: `tool4d` appears to be an ephemeral application
-  runner — it stays alive only while the project has resident work.
-  Live DAP verification likely needs either a project that remains
-  resident (console/service-style, or a startup method that blocks) or
-  the separate **4D Server** product, which is a persistent service.
-  This is a project-selection issue, not a transport issue.
+`4d-debugger launch --transport tcp` produced a live session
+(`state: ready`, endpoint `tcp://127.0.0.1:19815`, ownership
+`launched_by_bridge`). Verified against the running server:
 
-## Still open (needs live capture, Phase 0b)
+| Operation | Result |
+|---|---|
+| `initialize` | success; capabilities: `supportsConfigurationDoneRequest`, `supportsSetVariable`, `supportsGotoTargetsRequest`, `supportsValueFormattingOptions`, `supportTerminateDebuggee`, `supportSuspendDebuggee`, `supportsSetExpression` |
+| `initialized` event | received and brokered |
+| `attach` (`{}`) | success |
+| `configurationDone` | **required** — without it `setBreakpoints` returns an empty set |
+| `setBreakpoints` (absolute path, lines 4–5 of `CR_Compile.4dm`) | `{"verified": true}` per breakpoint |
+| `threads` | real thread: `id 3, "AdminWorker", channelID -1` |
+| `disconnect` | clean; server stays resident and accepts a new DAP client |
+| second concurrent client | rejected at `initialize` ("could not open debugger — already in use", JA message) |
 
-1. Exact DAP `attach`/`launch` arguments the 4D server expects
-   (`program`? project path? method name?).
+Wire format confirmed empirically: bare DAP JSON, `Content-Length`
+framing, `raw` envelope — no `dap-field` wrapping.
+
+### Bugs found by live verification (all fixed)
+
+1. **Request arguments were serialized as `body`, not `arguments`.**
+   `Message::request` emitted `{"command": ..., "body": {...}}`; strict
+   adapters ignored the arguments, so `setBreakpoints` silently verified
+   nothing. `Message` now carries a dedicated `arguments` field.
+2. **`configurationDone` was never sent.** The handshake now waits
+   (bounded, 500 ms) for the `initialized` event, then sends
+   `configurationDone`; failures are non-fatal for nonstandard adapters.
+3. **Capabilities were parsed from a nested `capabilities` key.** The
+   DAP `initialize` response body *is* the capabilities object (flat);
+   `CapabilitySet` now reads top-level flags (nested shape still
+   tolerated).
+
+### Earlier Phase 0b attempt (tool4d)
+
+`tool4d --help` confirms `--project`, `--dap`, `--lsp`,
+`--skip-onstartup`, `--dataless`, `--create-data` flags. Without a data
+file it exits `Data file ... doesn't exist`; with `--create-data` it
+runs `On Startup` (a UI `DIALOG` on these projects) and exits without
+opening port 19815 — `tool4d` is an ephemeral runner. The persistent
+**4D Server** product is the correct live target.
+
+## Still open
+
+1. `attach`/`launch` argument surface beyond `{}` (e.g. `justMyCode`,
+   `program`) — `{}` works for attach.
 2. Whether `DAP_READY` is emitted on every supported build, and whether
    the port can differ from `publication_port + 2`.
 3. Authentication/authorization requirements, remote vs local behavior.
-4. Ownership detection: how an already-attached IDE debugger is reported
-   (does the server reject a second client?).
-5. Detach semantics: is the local debugger restored after a remote session?
-6. Envelope needs: whether any `DAP`-field wrapping exists on this
-   transport at all (current evidence says plain DAP).
-
-## Next verification step
-
-Run `4d-debugger attach --port 19815` against a live 4D Server started
-with `--dap`, and `4d-debugger launch --executable <4D Server>
---project <app>.4DProject`. Record sanitized transcripts under
-`tests/fixtures/` once captured, then update `docs/DAP-COMPATIBILITY.md`.
+4. Detach semantics vs. debuggee termination (`terminate`/`disconnect`
+   request arguments).
+5. Stopped-state flows (`stackTrace`, `scopes`, `evaluate`, stepping)
+   need a debuggee actually executing project code — verified
+   structurally but not yet observed hitting a live breakpoint.

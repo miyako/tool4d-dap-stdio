@@ -37,7 +37,7 @@ impl FakeAdapter {
                         if t.is_empty() { continue; }
                         if let Ok(msg) = serde_json::from_str::<Message>(t) {
                             if msg.kind == tool4d_dap_stdio::dap::message::MessageKind::Request {
-                                let _ = tx.send((msg.seq, msg.command.unwrap_or_default(), msg.body.unwrap_or(json!({}))));
+                                let _ = tx.send((msg.seq, msg.command.unwrap_or_default(), msg.arguments.or(msg.body).unwrap_or(json!({}))));
                             }
                         }
                     }
@@ -97,12 +97,17 @@ async fn session_attach_handshake_and_stop() {
     let (seq, cmd, _) = adapter.next_request().await;
     assert_eq!(cmd, "initialize");
     adapter
-        .respond(seq, json!({ "capabilities": { "supportsConfigurationDoneRequest": true } }))
+        .respond(seq, json!({ "supportsConfigurationDoneRequest": true }))
         .await;
 
     // attach
     let (seq, cmd, _) = adapter.next_request().await;
     assert_eq!(cmd, "attach");
+    adapter.respond(seq, json!({})).await;
+    // The client waits for `initialized`, then answers configurationDone.
+    adapter.emit("initialized", json!({})).await;
+    let (seq, cmd, _) = adapter.next_request().await;
+    assert_eq!(cmd, "configurationDone");
     adapter.respond(seq, json!({})).await;
 
     let session = attach_fut.await.unwrap().unwrap();
@@ -161,6 +166,10 @@ async fn inspect_requires_stopped_state() {
     let (seq, _, _) = adapter.next_request().await;
     adapter.respond(seq, json!({ "capabilities": {} })).await;
     let (seq, _, _) = adapter.next_request().await;
+    adapter.respond(seq, json!({})).await;
+    adapter.emit("initialized", json!({})).await;
+    let (seq, cmd, _) = adapter.next_request().await;
+    assert_eq!(cmd, "configurationDone");
     adapter.respond(seq, json!({})).await;
     let session = attach_fut.await.unwrap().unwrap();
 

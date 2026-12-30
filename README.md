@@ -16,13 +16,14 @@ versioned IPC, CLI, doctor, scenario validation/execution, stdio MCP
 server, and optional local DAP proxy are implemented and tested against
 a fake adapter.
 
-Phase-0 static analysis of the official `4d-debugger` VS Code extension
+Phase-0 analysis of the official `4d-debugger` VS Code extension
 confirmed the real transport: **TCP with standard DAP `Content-Length`
 framing on port 19815** (`publication_port + 2` from the project's
 `settings.4DSettings`), launched via `<4D Server> --project <path>
---dap` with a `DAP_READY` stdout marker. `attach` (default `tcp`
-transport) and `launch` implement this flow; live wire capture is still
-pending — see [docs/4D-DAP-TRANSPORT.md](docs/4D-DAP-TRANSPORT.md).
+--dap` with a `DAP_READY` stdout marker. Verified live against
+**4D Server 21.2** — launch, attach, verified breakpoints, threads, and
+capability negotiation all return real adapter data. See
+[docs/4D-DAP-TRANSPORT.md](docs/4D-DAP-TRANSPORT.md).
 
 ## Subcommands
 

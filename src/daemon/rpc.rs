@@ -83,7 +83,9 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
                 .and_then(|b| b.as_array())
                 .cloned()
                 .ok_or_else(|| BridgeError::new(ErrorCode::InvalidArgument, "breakpoints must be an array"))?;
-            Ok(s.set_breakpoints(&remote, points).await?)
+            let result = s.set_breakpoints(&remote, points.clone()).await?;
+            tracing::debug!(%remote, ?points, ?result, "breakpoints.set");
+            Ok(result)
         }
         "breakpoints.list" => {
             let s = resolve_session(state, params).await?;

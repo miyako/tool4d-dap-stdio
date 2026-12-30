@@ -166,6 +166,16 @@ impl DebugSession {
         self.dap
             .request_body(establish_command, arguments, self.request_timeout)
             .await?;
+        // DAP handshake completion: the adapter announces `initialized`,
+        // then the client answers `configurationDone`. Without it some
+        // adapters never bind breakpoints or start a launched target.
+        // Wait briefly for the event (it may already be in history), then
+        // send configurationDone; failures are non-fatal so adapters with
+        // nonstandard flows can still be used.
+        let _ = self
+            .wait_for_event(Some("initialized"), 0, Duration::from_millis(500))
+            .await;
+        let _ = self.configuration_done().await;
         self.set_lifecycle(Lifecycle::Ready).await;
         {
             let mut inner = self.inner.write().await;

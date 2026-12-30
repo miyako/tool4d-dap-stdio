@@ -15,9 +15,15 @@ pub struct CapabilitySet {
 
 impl CapabilitySet {
     pub fn from_initialize_body(body: &Value) -> Self {
-        let raw = body
+        // DAP spec: the initialize response body IS the capabilities
+        // object (flags at top level). Some adapters nest them under a
+        // "capabilities" key — accept that shape too.
+        let caps = body
             .get("capabilities")
-            .and_then(|c| c.as_object())
+            .filter(|v| v.is_object())
+            .unwrap_or(body);
+        let raw = caps
+            .as_object()
             .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default();
         Self { raw }

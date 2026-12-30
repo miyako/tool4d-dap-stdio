@@ -19,6 +19,11 @@ pub struct Message {
     pub request_seq: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Request arguments. DAP requests carry `arguments`; responses and
+    /// events carry `body`. Keeping them separate matters: adapters that
+    /// validate strictly ignore requests without `arguments`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<Value>,
 }
@@ -41,7 +46,8 @@ impl Message {
             success: None,
             request_seq: None,
             message: None,
-            body: Some(arguments),
+            arguments: Some(arguments),
+            body: None,
         }
     }
 
@@ -54,6 +60,7 @@ impl Message {
             success: None,
             request_seq: None,
             message: None,
+            arguments: None,
             body: Some(body),
         }
     }

@@ -15,10 +15,11 @@ CLI / MCP / scenario runner
                  per-request timeouts, event forwarding)
         │  Transport trait
         ▼
-   transport::  websocket | framed TCP-lines | stdio pipes
+   transport::  Content-Length TCP | TCP-lines | WebSocket | stdio pipes
         │  EnvelopeMode: raw | dap-field | auto
         ▼
-   4D / 4D Server / tool4d  (DAP endpoint — unverified, see
+   4D / 4D Server / tool4d  (DAP endpoint — TCP + Content-Length framing,
+                             verified live against 4D Server 21.2; see
                              docs/4D-DAP-TRANSPORT.md)
 ```
 

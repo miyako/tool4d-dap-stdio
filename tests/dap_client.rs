@@ -47,7 +47,7 @@ impl FakeAdapter {
                                 let _ = tx.send((
                                     msg.seq,
                                     msg.command.unwrap_or_default(),
-                                    msg.body.unwrap_or(Value::Null),
+                                    msg.arguments.or(msg.body).unwrap_or(Value::Null),
                                 ));
                             }
                         }

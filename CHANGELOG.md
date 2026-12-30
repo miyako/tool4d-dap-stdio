@@ -32,6 +32,19 @@ permission profiles beyond the config gates.
 
 ## Unreleased
 
+- **Live verification (Phase 0b) against 4D Server 21.2**: launch →
+  attach → `configurationDone` → verified breakpoints → threads →
+  events all confirmed on the real wire. Fixed three bugs it exposed:
+  DAP request arguments were serialized as `body` instead of
+  `arguments`; `configurationDone` was never sent after the handshake;
+  initialize capabilities were read from a nested key instead of the
+  flat response body.
+- Source mappings (§16.2): `[[source_mappings]]` translate local↔remote
+  paths at the daemon boundary — outbound breakpoint sources are mapped
+  to remote paths, inbound breakpoint/stack-trace paths gain a
+  `localPath` annotation.
+- MCP `debug_launch` routes to `session.launch` (real TCP flow) by
+  default; `transport:"stdio"` selects `session.launch_stdio`.
 - Optional HTTP/SSE service (§14, Phase 6): `serve --http <addr>` or
   `[service] http_bind` exposes `/health`, `/sessions` CRUD,
   capabilities/breakpoints/inspect/execution endpoints, and an SSE event
