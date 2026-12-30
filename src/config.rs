@@ -29,7 +29,8 @@ pub struct ConnectionConfig {
     pub timeout_ms: u64,
     /// Wire envelope: `raw` | `dap-field` | `auto`.
     pub envelope: String,
-    /// Transport: `websocket` | `tcp` | `stdio`.
+    /// Transport: `tcp` (Content-Length DAP, the confirmed 4D framing) |
+    /// `tcp-lines` | `websocket` | `stdio`.
     pub transport: String,
 }
 
@@ -69,7 +70,7 @@ impl Default for ConnectionConfig {
             server_port: None,
             timeout_ms: 15_000,
             envelope: "auto".into(),
-            transport: "websocket".into(),
+            transport: "tcp".into(),
         }
     }
 }
@@ -296,7 +297,10 @@ fn validate(config: &Config) -> Result<()> {
             format!("remote host '{host}' requires security.allow_remote_hosts = true"),
         ));
     }
-    if !matches!(c.transport.as_str(), "websocket" | "tcp" | "stdio") {
+    if !matches!(
+        c.transport.as_str(),
+        "websocket" | "tcp" | "tcp-lines" | "stdio"
+    ) {
         return Err(invalid(&format!("unknown transport '{}'", c.transport)));
     }
     Ok(())

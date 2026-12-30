@@ -18,7 +18,7 @@ port = 19815            # explicit debugger port
 # server_port = 19814   # 4D app server port (provisional derivation)
 timeout_ms = 15000
 envelope = "auto"       # raw | dap-field | auto
-transport = "websocket" # websocket | tcp | stdio
+transport = "tcp"       # tcp (Content-Length DAP, confirmed) | tcp-lines | websocket | stdio
 
 [process]
 startup_timeout_ms = 60000

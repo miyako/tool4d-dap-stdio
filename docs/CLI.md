@@ -10,7 +10,7 @@
     --host <HOST>          Debugger host (default 127.0.0.1)
     --port <PORT>          Explicit debugger port
     --server-port <PORT>   4D application server port (provisional)
-    --transport <T>        websocket | tcp | stdio
+    --transport <T>        tcp | tcp-lines | websocket | stdio
     --envelope <E>         raw | dap-field | auto
 -t, --timeout <DURATION>   Request timeout (e.g. 30s)
 -f, --format <FORMAT>      text | json
@@ -30,16 +30,20 @@ in `--format json`; diagnostics go to stderr.
 ```sh
 4d-debugger attach --host 127.0.0.1 --port 19815
 4d-debugger attach --url ws://127.0.0.1:19815/dap
-4d-debugger launch --executable "/path/to/tool4d" --arg --dap \
-    --project ./MyApp.4DProject --cwd ./MyApp
+4d-debugger launch --executable "/path/to/4D Server" \
+    --project /path/to/App.4DProject [--arg <extra-4d-arg>]
 4d-debugger status [--session dbg_...]
 4d-debugger capabilities
 4d-debugger disconnect
 ```
 
-`launch` currently supports the `stdio` DAP transport (the process's
-stdin/stdout carry DAP). WebSocket launch requires verified readiness
-discovery (Phase 0) and returns `CAPABILITY_UNSUPPORTED` for now.
+`launch` defaults to the `tcp` transport, which implements the confirmed
+4D flow: spawn `<server> --project <path> --dap`, wait for `DAP_READY`
+(or the port accepting connections), then attach over Content-Length
+DAP on port 19815 (or `publication_port + 2` from the project's
+`settings.4DSettings`; `--port` overrides). `--transport stdio` keeps
+the pipe-based DAP launch for adapters that speak DAP on stdio.
+`websocket` launch remains unsupported.
 
 ### Breakpoints
 

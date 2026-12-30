@@ -9,8 +9,10 @@ use crate::core::errors::{BridgeError, ErrorCode, Result};
 use crate::core::session::{DebugSession, TargetInfo};
 use crate::core::state::{ProcessOwnership, TargetKind};
 use crate::dap::message::commands;
+use crate::process::launcher::{spawn_captured, LaunchSpec};
+use crate::process::readiness::{debugger_port_from_project, DEFAULT_DEBUGGER_PORT};
 use crate::transport::envelope::EnvelopeMode;
-use crate::transport::{FramedTransport, StdioSpec, WebSocketTransport};
+use crate::transport::{StdioSpec, TcpTransport, WebSocketTransport};
 
 /// Dispatch one IPC method call. Returns the JSON `result` payload.
 pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value> {
@@ -35,6 +37,7 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
         }
         "session.attach" => session_attach(state, params).await,
         "session.launch_stdio" => session_launch_stdio(state, params).await,
+        "session.launch" => session_launch_tcp(state, params).await,
         "session.status" => {
             let s = resolve_session(state, params).await?;
             Ok(serde_json::to_value(s.status().await).unwrap_or(Value::Null))
@@ -249,7 +252,7 @@ async fn session_attach(state: &DaemonState, params: &Value) -> Result<Value> {
             let id = state.manager.new_session_id();
             DebugSession::attach(id, transport, attach_args, target, timeout).await?
         }
-        "tcp" => {
+        "tcp" | "tcp-lines" => {
             let addr = params
                 .get("endpoint")
                 .and_then(|v| v.as_str())
@@ -262,11 +265,12 @@ async fn session_attach(state: &DaemonState, params: &Value) -> Result<Value> {
                 .ok_or_else(|| {
                     BridgeError::new(ErrorCode::InvalidArgument, "tcp transport needs endpoint or host+port")
                 })?;
-            let stream = tokio::net::TcpStream::connect(&addr)
+            // `tcp` is Content-Length framed DAP — the framing the real 4D
+            // Server speaks on --dap (Phase 0, 4d-debugger extension).
+            // `tcp-lines` keeps the JSON-lines hypothesis available.
+            let transport = TcpTransport::connect(&addr, transport_kind == "tcp", envelope)
                 .await
                 .map_err(|e| crate::transport::map_connect_error(&e))?;
-            let (r, w) = tokio::io::split(stream);
-            let transport = FramedTransport::new(r, w, envelope);
             let id = state.manager.new_session_id();
             DebugSession::attach(id, transport, attach_args, target, timeout).await?
         }
@@ -357,6 +361,148 @@ async fn session_launch_stdio(state: &DaemonState, params: &Value) -> Result<Val
     };
     let id = state.manager.new_session_id();
     let session = DebugSession::launch_stdio(id, spec, command, establish_args, target, timeout).await?;
+    state.manager.insert(session.clone()).await;
+    Ok(serde_json::to_value(session.status().await).unwrap_or(Value::Null))
+}
+
+/// Launch a 4D Server with `--dap` and attach over its TCP DAP endpoint.
+///
+/// This mirrors the reference `4d-debugger` VS Code extension (Phase 0):
+/// spawn `<server> --project <path> --dap [execArgs]`, wait for the DAP
+/// listener (signalled by `DAP_READY` on stdout, or by the port accepting
+/// connections), then speak Content-Length-framed DAP on
+/// `host:port` (default 19815, or `publication_port + 2` from the
+/// project's `settings.4DSettings`).
+async fn session_launch_tcp(state: &DaemonState, params: &Value) -> Result<Value> {
+    let timeout = Duration::from_millis(
+        params
+            .get("startupTimeoutMs")
+            .or_else(|| params.get("timeoutMs"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(60_000),
+    );
+    let executable = req_str(params, "executable")?.to_string();
+    let project = req_str(params, "project")?.to_string();
+    let exec_args: Vec<String> = params
+        .get("args")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .unwrap_or_default();
+    let env: Vec<(String, String)> = params
+        .get("env")
+        .and_then(|v| v.as_object())
+        .map(|o| {
+            o.iter()
+                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Argument order matches the reference extension:
+    // `--project <path> --dap [execArgs...]`.
+    let mut args = vec!["--project".to_string(), project.clone(), "--dap".to_string()];
+    args.extend(exec_args);
+    let spec = LaunchSpec {
+        executable: executable.clone(),
+        args,
+        env,
+        cwd: params.get("cwd").and_then(|v| v.as_str()).map(String::from),
+        dap_flag: false,
+    };
+    let spawned = spawn_captured(&spec).await?;
+
+    let host = params
+        .get("host")
+        .and_then(|v| v.as_str())
+        .unwrap_or("127.0.0.1")
+        .to_string();
+    let port = params
+        .get("port")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u16)
+        .or_else(|| debugger_port_from_project(&project))
+        .unwrap_or(DEFAULT_DEBUGGER_PORT);
+    let addr = format!("{host}:{port}");
+    let endpoint = format!("tcp://{addr}");
+
+    let envelope = params
+        .get("envelope")
+        .and_then(|v| v.as_str())
+        .map(EnvelopeMode::parse)
+        .transpose()?
+        .unwrap_or_default();
+
+    let mut stdout_lines = spawned.stdout_lines;
+    let mut child = spawned.child;
+    let (exit_tx, exit_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let code = child.wait().await.ok().and_then(|s| s.code());
+        let _ = exit_tx.send(code);
+    });
+
+    let content_length = params
+        .get("transport")
+        .and_then(|v| v.as_str())
+        .map(|t| t != "tcp-lines")
+        .unwrap_or(true);
+
+    // Readiness: the reference extension waits for `DAP_READY` on stdout,
+    // then connects to the TCP endpoint. We additionally poll the port so
+    // builds that don't print the marker still work.
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut saw_ready_marker = false;
+    let transport = loop {
+        // Drain any queued stdout lines; DAP_READY short-circuits the wait.
+        while let Ok(line) = stdout_lines.try_recv() {
+            if line.contains("DAP_READY") {
+                saw_ready_marker = true;
+            }
+        }
+        match TcpTransport::connect(&addr, content_length, envelope).await {
+            Ok(t) => break t,
+            Err(e) => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(BridgeError::new(
+                        ErrorCode::ConnectionTimeout,
+                        format!(
+                            "timed out waiting for 4D DAP endpoint {addr} (DAP_READY seen: {saw_ready_marker}, last error: {e})"
+                        ),
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(150)).await;
+            }
+        }
+    };
+    // Keep draining stdout so the child never blocks on a full pipe; lines
+    // are already mirrored into `stdout_tail` by the launcher.
+    tokio::spawn(async move {
+        while stdout_lines.recv().await.is_some() {}
+    });
+
+    let command = match params.get("dapCommand").and_then(|v| v.as_str()).unwrap_or("attach") {
+        "launch" => commands::LAUNCH,
+        _ => commands::ATTACH,
+    };
+    let establish_args = params.get("establish").cloned().unwrap_or_else(|| json!({}));
+    let target = TargetInfo {
+        kind: guess_kind(params),
+        process_ownership: ProcessOwnership::LaunchedByBridge,
+        executable: Some(executable),
+        endpoint: Some(endpoint),
+    };
+    let id = state.manager.new_session_id();
+    let session = DebugSession::attach_spawned(
+        id,
+        transport,
+        command,
+        establish_args,
+        target,
+        Duration::from_millis(
+            params.get("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(15_000),
+        ),
+        exit_rx,
+    )
+    .await?;
     state.manager.insert(session.clone()).await;
     Ok(serde_json::to_value(session.status().await).unwrap_or(Value::Null))
 }

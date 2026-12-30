@@ -32,6 +32,19 @@ permission profiles beyond the config gates.
 
 ## Unreleased
 
+- Phase-0 static analysis of the official `4d-debugger` VS Code
+  extension confirmed the real transport: TCP + standard DAP
+  `Content-Length` framing, default port 19815
+  (`publication_port + 2` from `settings.4DSettings`), launch via
+  `<4D Server> --project <path> --dap` with a `DAP_READY` stdout marker,
+  minimum 4D 20R8. See `docs/4D-DAP-TRANSPORT.md`.
+- New `ContentLengthTransport` and `TcpTransport` (`tcp` =
+  Content-Length, `tcp-lines` = JSON-lines fallback). `tcp` is now the
+  default transport.
+- New `session.launch` RPC + `launch` CLI path implementing the
+  confirmed flow: spawn `--project <p> --dap`, wait for `DAP_READY`/port
+  readiness, attach over TCP. `--transport stdio` keeps pipe-based
+  launch; `--project` is required for TCP launch.
 - Optional local DAP proxy (`4d-debugger proxy --listen ...`): standard
   Content-Length-framed DAP over loopback TCP, forwarding supported
   commands to the daemon and streaming events back as DAP events.

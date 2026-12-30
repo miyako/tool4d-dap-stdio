@@ -55,6 +55,50 @@ pub async fn wait_for_ws_endpoint(
     }
 }
 
+/// Default 4D debugger (DAP) TCP port, confirmed against the
+/// `4d-debugger` VS Code extension (Phase 0).
+pub const DEFAULT_DEBUGGER_PORT: u16 = 19815;
+
+/// Derive the debugger port from a 4D project's settings, mirroring the
+/// reference extension: `publication_port = "N"` in
+/// `Project/Sources/settings.4DSettings` maps to debugger port `N + 2`.
+///
+/// `project` is the `.4DProject` path; the settings file is searched at
+/// `<project>/Project/Sources/settings.4DSettings` and, failing that, at
+/// `<project-parent>/Project/Sources/settings.4DSettings` (the layout the
+/// extension assumes relative to the workspace folder).
+pub fn debugger_port_from_project(project: &str) -> Option<u16> {
+    let project_path = std::path::Path::new(project);
+    let mut candidates = vec![
+        project_path.join("Project/Sources/settings.4DSettings"),
+    ];
+    if let Some(parent) = project_path.parent() {
+        candidates.push(parent.join("Project/Sources/settings.4DSettings"));
+    }
+    for path in candidates {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("publication_port") {
+                if let Some(value) = rest.trim_start().strip_prefix('=') {
+                    let digits: String = value
+                        .trim()
+                        .trim_matches('"')
+                        .chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect();
+                    if let Ok(n) = digits.parse::<u16>() {
+                        return n.checked_add(2);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 fn parse_endpoint_line(line: &str) -> Option<WsEndpoint> {
     // Explicit WebSocket URL wins.
     for scheme in ["wss://", "ws://"] {

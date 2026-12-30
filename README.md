@@ -10,14 +10,19 @@ See [DESIGN.md](DESIGN.md) for the full implementation specification.
 
 ## Status
 
-**v0.1.0 — protocol core.** The DAP client, transport adapters, session
-state machine, event broker, daemon + versioned IPC, CLI, doctor, scenario
-validation/execution, and a stdio MCP server are implemented and tested
-against a fake adapter. The exact 4D wire transport (WebSocket endpoint,
-envelope, `channelId` semantics) is still **unverified** — see
-[docs/4D-DAP-TRANSPORT.md](docs/4D-DAP-TRANSPORT.md). Transports for the
-competing Phase-0 hypotheses (`websocket`, `tcp` JSON-lines, `stdio`) are
-all implemented behind one adapter trait.
+**v0.1.0 — protocol core + confirmed transport.** The DAP client,
+transport adapters, session state machine, event broker, daemon +
+versioned IPC, CLI, doctor, scenario validation/execution, stdio MCP
+server, and optional local DAP proxy are implemented and tested against
+a fake adapter.
+
+Phase-0 static analysis of the official `4d-debugger` VS Code extension
+confirmed the real transport: **TCP with standard DAP `Content-Length`
+framing on port 19815** (`publication_port + 2` from the project's
+`settings.4DSettings`), launched via `<4D Server> --project <path>
+--dap` with a `DAP_READY` stdout marker. `attach` (default `tcp`
+transport) and `launch` implement this flow; live wire capture is still
+pending — see [docs/4D-DAP-TRANSPORT.md](docs/4D-DAP-TRANSPORT.md).
 
 ## Subcommands
 

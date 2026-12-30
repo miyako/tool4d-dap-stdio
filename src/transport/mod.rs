@@ -1,11 +1,15 @@
+pub mod content_length;
 pub mod envelope;
 pub mod framed;
 pub mod stdio_transport;
+pub mod tcp;
 pub mod websocket;
 
+pub use content_length::ContentLengthTransport;
 pub use envelope::EnvelopeMode;
 pub use framed::FramedTransport;
 pub use stdio_transport::{StdioSpec, StdioTransport};
+pub use tcp::TcpTransport;
 pub use websocket::WebSocketTransport;
 
 use crate::core::errors::{BridgeError, ErrorCode, Result};

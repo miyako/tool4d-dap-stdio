@@ -206,6 +206,42 @@ impl DebugSession {
         Ok(session)
     }
 
+    /// Attach over an already-connected transport, tracking a spawned
+    /// child's exit status (used by TCP launch, where the DAP channel is a
+    /// separate socket from the process's stdout).
+    pub async fn attach_spawned<T>(
+        id: String,
+        transport: T,
+        establish_command: &str,
+        attach_arguments: Value,
+        target: TargetInfo,
+        request_timeout: Duration,
+        exit_rx: oneshot::Receiver<Option<i32>>,
+    ) -> Result<Arc<Self>>
+    where
+        T: Transport + 'static,
+    {
+        let parts = client::spawn(transport, 1024);
+        let session = Self::build(
+            id,
+            target,
+            parts.client,
+            parts.task,
+            parts.events_rx,
+            Some(exit_rx),
+            request_timeout,
+        )
+        .await;
+        session.set_lifecycle(Lifecycle::Connecting).await;
+        session.set_lifecycle(Lifecycle::TransportConnected).await;
+        if let Err(e) = session.handshake(establish_command, attach_arguments).await {
+            session.set_lifecycle(Lifecycle::Failed).await;
+            session.shutdown().await;
+            return Err(e);
+        }
+        Ok(session)
+    }
+
     /// Launch a target process speaking DAP over stdio pipes.
     ///
     /// `establish_arguments` is the DAP `attach`/`launch` body sent after

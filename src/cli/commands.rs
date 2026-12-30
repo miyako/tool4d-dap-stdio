@@ -42,7 +42,7 @@ pub struct GlobalArgs {
     #[arg(long = "server-port", global = true)]
     pub server_port: Option<u16>,
 
-    /// Transport: websocket | tcp | stdio
+    /// Transport: tcp | tcp-lines | websocket | stdio
     #[arg(long = "transport", global = true)]
     pub transport: Option<String>,
 
@@ -626,16 +626,6 @@ async fn session_command(cli: &Cli, config: &Config) -> Result<(Value, Option<St
                 ));
             }
             let transport = cli.global.transport.clone().unwrap_or_else(|| config.connection.transport.clone());
-            if transport != "stdio" {
-                return Err(BridgeError::new(
-                    ErrorCode::CapabilityUnsupported,
-                    "launch currently supports only the stdio DAP transport; websocket launch readiness is not yet verified",
-                ));
-            }
-            let mut full_args = args.clone();
-            if let Some(p) = project {
-                full_args.push(p.clone());
-            }
             let env_map: serde_json::Map<String, Value> = env
                 .iter()
                 .filter_map(|kv| {
@@ -645,9 +635,7 @@ async fn session_command(cli: &Cli, config: &Config) -> Result<(Value, Option<St
                 .collect();
             let mut params = json!({
                 "executable": executable,
-                "args": full_args,
                 "env": env_map,
-                "dap": dap,
                 "dapCommand": dap_command,
                 "timeoutMs": config.connection.timeout_ms,
             });
@@ -660,9 +648,51 @@ async fn session_command(cli: &Cli, config: &Config) -> Result<(Value, Option<St
                 })?;
             }
             let client = DaemonClient::connect_or_start().await?;
-            let data = client.call("session.launch_stdio", params).await?;
-            let sid = Envelope::session_id_from(&data);
-            Ok((data, sid))
+            match transport.as_str() {
+                // Real 4D flow (Phase 0): spawn `<server> --project <p>
+                // --dap`, wait for the TCP DAP listener, attach over
+                // Content-Length framing.
+                "tcp" | "tcp-lines" => {
+                    let project = project.clone().ok_or_else(|| {
+                        output::invalid_arg(
+                            "launch over tcp requires --project <path.4DProject>",
+                        )
+                    })?;
+                    params["project"] = json!(project);
+                    params["args"] = json!(args);
+                    params["transport"] = json!(transport);
+                    params["envelope"] = json!(
+                        cli.global
+                            .envelope
+                            .clone()
+                            .unwrap_or_else(|| config.connection.envelope.clone())
+                    );
+                    if let Some(p) = cli.global.port {
+                        params["port"] = json!(p);
+                    }
+                    if let Some(h) = &cli.global.host {
+                        params["host"] = json!(h);
+                    }
+                    let data = client.call("session.launch", params).await?;
+                    let sid = Envelope::session_id_from(&data);
+                    Ok((data, sid))
+                }
+                "stdio" => {
+                    let mut full_args = args.clone();
+                    if let Some(p) = project {
+                        full_args.push(p.clone());
+                    }
+                    params["args"] = json!(full_args);
+                    params["dap"] = json!(dap);
+                    let data = client.call("session.launch_stdio", params).await?;
+                    let sid = Envelope::session_id_from(&data);
+                    Ok((data, sid))
+                }
+                other => Err(BridgeError::new(
+                    ErrorCode::CapabilityUnsupported,
+                    format!("launch over transport '{other}' is not supported"),
+                )),
+            }
         }
         Command::Disconnect => rpc_simple(cli, config, "session.disconnect").await,
         Command::Status => rpc_simple(cli, config, "session.status").await,
