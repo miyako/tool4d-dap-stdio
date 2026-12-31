@@ -79,6 +79,13 @@ impl FakeAdapter {
         let _ = self.writer.flush().await;
     }
 
+    async fn refuse(&mut self, request_seq: u64) {
+        let msg = json!({ "seq": self.next_seq, "type": "response", "request_seq": request_seq, "success": false, "message": "refused" });
+        self.next_seq += 1;
+        let _ = self.writer.write_all(format!("{msg}\n").as_bytes()).await;
+        let _ = self.writer.flush().await;
+    }
+
     async fn emit(&mut self, event: &str, body: serde_json::Value) {
         let msg = json!({ "seq": self.next_seq, "type": "event", "event": event, "body": body });
         self.next_seq += 1;
@@ -95,6 +102,7 @@ fn target() -> TargetInfo {
         process_ownership: ProcessOwnership::AttachedExternal,
         executable: None,
         endpoint: Some("fake".into()),
+        pid: None,
     }
 }
 
@@ -165,7 +173,7 @@ async fn session_attach_handshake_and_stop() {
 
     // continue -> running
     let s3 = session.clone();
-    let cont = tokio::spawn(async move { s3.continue_exec(Some(7)).await });
+    let cont = tokio::spawn(async move { s3.continue_exec(7).await });
     let (seq, cmd, _) = adapter.next_request().await;
     assert_eq!(cmd, "continue");
     adapter.respond(seq, json!({ "continue": true })).await;
@@ -202,5 +210,133 @@ async fn inspect_requires_stopped_state() {
         tool4d_dap_stdio::core::ErrorCode::SessionNotStopped
     );
 
+    session.shutdown().await;
+}
+
+async fn attached(id: &str) -> (std::sync::Arc<DebugSession>, FakeAdapter) {
+    let (transport, mut adapter) = FakeAdapter::pair();
+    let attach = tokio::spawn(DebugSession::attach(
+        id.into(),
+        transport,
+        json!({}),
+        target(),
+        Duration::from_secs(5),
+    ));
+    for _ in 0..2 {
+        let (seq, _, _) = adapter.next_request().await;
+        adapter.respond(seq, json!({})).await;
+    }
+    adapter.emit("initialized", json!({})).await;
+    let (seq, _, _) = adapter.next_request().await;
+    adapter.respond(seq, json!({})).await;
+    (attach.await.unwrap().unwrap(), adapter)
+}
+
+/// Issue #8: 4D sends the next `stopped` event before the reply to the
+/// request that caused it.
+#[tokio::test]
+async fn stop_sent_before_the_reply_is_kept() {
+    let (session, mut adapter) = attached("dbg_order").await;
+    let stopped = json!({ "reason": "step", "threadId": 7 });
+    adapter.emit("stopped", stopped.clone()).await;
+    session
+        .wait_for_stop(0, Duration::from_secs(2))
+        .await
+        .unwrap();
+
+    for command in ["next", "stepIn", "stepOut", "continue"] {
+        let before = session.status().await;
+        let s = session.clone();
+        let request = tokio::spawn(async move {
+            match command {
+                "next" => s.next(7).await,
+                "stepIn" => s.step_in(7).await,
+                "stepOut" => s.step_out(7).await,
+                _ => s.continue_exec(7).await,
+            }
+        });
+        let (seq, sent, args) = adapter.next_request().await;
+        assert_eq!(sent, command);
+        assert_eq!(args["threadId"], json!(7));
+        // In flight: running, so inspection is refused.
+        assert_eq!(session.lifecycle().await, Lifecycle::Running);
+
+        adapter.emit("stopped", stopped.clone()).await;
+        session
+            .wait_for_stop(before.last_event_id, Duration::from_secs(2))
+            .await
+            .unwrap();
+        // A waiter that has the event also sees the state it caused.
+        assert_eq!(session.lifecycle().await, Lifecycle::Stopped);
+        adapter.respond(seq, json!({})).await;
+        request.await.unwrap().unwrap();
+
+        let after = session.status().await;
+        assert_eq!(after.state, Lifecycle::Stopped, "{command}");
+        assert!(after.execution.stopped && !after.execution.running);
+        assert_eq!(
+            after.execution.stop_generation,
+            before.execution.stop_generation + 1
+        );
+    }
+    session.shutdown().await;
+}
+
+#[tokio::test]
+async fn refused_step_leaves_the_session_stopped() {
+    let (session, mut adapter) = attached("dbg_refused").await;
+    adapter
+        .emit("stopped", json!({ "reason": "step", "threadId": 7 }))
+        .await;
+    session
+        .wait_for_stop(0, Duration::from_secs(2))
+        .await
+        .unwrap();
+    let s = session.clone();
+    let request = tokio::spawn(async move { s.next(7).await });
+    let (seq, _, _) = adapter.next_request().await;
+    adapter.refuse(seq).await;
+    request.await.unwrap().unwrap_err();
+    let status = session.status().await;
+    assert_eq!(status.state, Lifecycle::Stopped);
+    assert!(status.execution.stopped);
+    session.shutdown().await;
+}
+
+/// Issue #11: a wait that starts after the stop returns that stop; once
+/// resumed, the old stop is not returned again (issue #3).
+#[tokio::test]
+async fn default_wait_finds_the_current_stop_only() {
+    let (session, mut adapter) = attached("dbg_wait").await;
+    adapter
+        .emit("stopped", json!({ "reason": "breakpoint", "threadId": 7 }))
+        .await;
+    let stop = session
+        .wait_for_stop(0, Duration::from_secs(2))
+        .await
+        .unwrap();
+    adapter.emit("output", json!({ "output": "x" })).await;
+    session
+        .wait_for_event(Some("output"), 0, Duration::from_secs(2))
+        .await
+        .unwrap();
+
+    let cursor = session.default_wait_cursor(Some("stopped")).await;
+    let found = session
+        .wait_for_stop(cursor, Duration::from_secs(1))
+        .await
+        .unwrap();
+    assert_eq!(found.event_id, stop.event_id);
+    // Other kinds still start from now.
+    let latest = session.last_event_id().await;
+    assert_eq!(session.default_wait_cursor(Some("output")).await, latest);
+    assert_eq!(session.default_wait_cursor(None).await, latest);
+
+    let s = session.clone();
+    let request = tokio::spawn(async move { s.continue_exec(7).await });
+    let (seq, _, _) = adapter.next_request().await;
+    adapter.respond(seq, json!({})).await;
+    request.await.unwrap().unwrap();
+    assert_eq!(session.default_wait_cursor(Some("stopped")).await, latest);
     session.shutdown().await;
 }

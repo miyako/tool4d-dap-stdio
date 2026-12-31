@@ -83,6 +83,9 @@ pub fn render(envelope: &Envelope, format: &str, quiet: bool) -> i32 {
             match &envelope.error {
                 Some(e) => {
                     eprintln!("error [{}]: {}", e.code, e.message);
+                    if let Some(data) = &envelope.data {
+                        println!("{}", serde_json::to_string_pretty(data).unwrap_or_default());
+                    }
                 }
                 None => {
                     if let Some(data) = &envelope.data {

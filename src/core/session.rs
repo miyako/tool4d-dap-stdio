@@ -38,6 +38,10 @@ pub struct TargetInfo {
     pub executable: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
+    /// Process id, when the bridge started the target. The bridge leaves
+    /// that process running on disconnect, so callers need it to stop it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -49,6 +53,8 @@ struct Inner {
     target: TargetInfo,
     connected_at: String,
     last_event_id: u64,
+    /// Event id of the most recent `stopped` event (0 = none yet).
+    last_stop_event_id: u64,
 }
 
 /// One live debugger session: DAP client + event broker + lifecycle state.
@@ -89,6 +95,7 @@ impl DebugSession {
                 target,
                 connected_at: now_rfc3339(),
                 last_event_id: 0,
+                last_stop_event_id: 0,
             })),
             breakpoints: RwLock::new(std::collections::BTreeMap::new()),
             tasks: Mutex::new(Vec::new()),
@@ -104,11 +111,13 @@ impl DebugSession {
         let handle = tokio::spawn(async move {
             let mut rx = events_rx;
             while let Some(raw) = rx.recv().await {
-                let id = broker
-                    .publish(&sid, &raw.event, raw.body.clone(), raw.seq)
-                    .await;
                 {
+                    // Publish while holding the state lock: a waiter woken
+                    // by this event must not read the state from before it.
                     let mut inner = inner.write().await;
+                    let id = broker
+                        .publish(&sid, &raw.event, raw.body.clone(), raw.seq)
+                        .await;
                     inner.last_event_id = id;
                     match raw.event.as_str() {
                         "stopped" => {
@@ -116,6 +125,7 @@ impl DebugSession {
                             inner.execution.stopped = true;
                             inner.execution.running = false;
                             inner.execution.stop_generation += 1;
+                            inner.last_stop_event_id = id;
                             if let Some(body) = &raw.body {
                                 inner.execution.reason = body
                                     .get("reason")
@@ -220,9 +230,10 @@ impl DebugSession {
         Ok(session)
     }
 
-    /// Attach over an already-connected transport, tracking a spawned
-    /// child's exit status (used by TCP launch, where the DAP channel is a
-    /// separate socket from the process's stdout).
+    /// Attach to a process the bridge spawned, with the establishing
+    /// request the caller chose (used by TCP launch, where the DAP channel
+    /// is a separate socket from the process's stdout). Hand over the exit
+    /// status with [`Self::track_exit`] once this succeeds.
     pub async fn attach_spawned<T>(
         id: String,
         transport: T,
@@ -230,7 +241,6 @@ impl DebugSession {
         attach_arguments: Value,
         target: TargetInfo,
         request_timeout: Duration,
-        exit_rx: oneshot::Receiver<Option<i32>>,
     ) -> Result<Arc<Self>>
     where
         T: Transport + 'static,
@@ -242,7 +252,7 @@ impl DebugSession {
             parts.client,
             parts.task,
             parts.events_rx,
-            Some(exit_rx),
+            None,
             request_timeout,
         )
         .await;
@@ -256,6 +266,11 @@ impl DebugSession {
         Ok(session)
     }
 
+    /// Report this child's exit status through `process_exit_status`.
+    pub async fn track_exit(&self, exit_rx: oneshot::Receiver<Option<i32>>) {
+        *self.exit_rx.lock().await = Some(exit_rx);
+    }
+
     /// Launch a target process speaking DAP over stdio pipes.
     ///
     /// `establish_arguments` is the DAP `attach`/`launch` body sent after
@@ -266,10 +281,11 @@ impl DebugSession {
         spec: StdioSpec,
         establish_command: &str,
         establish_arguments: Value,
-        target: TargetInfo,
+        mut target: TargetInfo,
         request_timeout: Duration,
     ) -> Result<Arc<Self>> {
         let (transport, mut child) = StdioTransport::spawn(&spec, Default::default()).await?;
+        target.pid = child.id();
         // Supervisor: wait for exit, report status, never kill on our behalf.
         let (exit_tx, exit_rx) = oneshot::channel();
         let supervisor = tokio::spawn(async move {
@@ -329,6 +345,19 @@ impl DebugSession {
     /// Latest event id retained by the broker (cursor for `events --after`).
     pub async fn last_event_id(&self) -> u64 {
         self.inner.read().await.last_event_id
+    }
+
+    /// Where a wait starts when the caller gave no cursor. Normally "from
+    /// now on" (issue #3), but a caller waiting for a stop while the
+    /// debuggee is already stopped wants that stop: 4D usually stops before
+    /// a separate `wait` call can arrive (issue #11).
+    pub async fn default_wait_cursor(&self, kind: Option<&str>) -> u64 {
+        let inner = self.inner.read().await;
+        if kind == Some("stopped") && inner.execution.stopped {
+            inner.last_stop_event_id.saturating_sub(1)
+        } else {
+            inner.last_event_id
+        }
     }
 
     /// All recorded breakpoints, each annotated with its `source`.
@@ -556,45 +585,54 @@ impl DebugSession {
     }
 
     /// `continue` is non-blocking by default; callers wait via the broker.
-    pub async fn continue_exec(&self, thread_id: Option<i64>) -> Result<Value> {
-        self.require_active().await?;
-        let args = match thread_id {
-            Some(t) => serde_json::json!({ "threadId": t }),
-            None => Value::Null,
-        };
-        let result = self
-            .dap
-            .request_body(commands::CONTINUE, args, self.request_timeout)
-            .await?;
-        self.note_resumed().await;
-        Ok(result)
+    ///
+    /// DAP requires `threadId`. Without it 4D resumes but ignores every
+    /// later breakpoint until the next attach (issue #10).
+    pub async fn continue_exec(&self, thread_id: i64) -> Result<Value> {
+        self.resume(thread_id, commands::CONTINUE).await
     }
 
-    pub async fn pause(&self, thread_id: Option<i64>) -> Result<Value> {
+    pub async fn pause(&self, thread_id: i64) -> Result<Value> {
         self.require_active().await?;
-        let args = match thread_id {
-            Some(t) => serde_json::json!({ "threadId": t }),
-            None => Value::Null,
-        };
         self.dap
-            .request_body(commands::PAUSE, args, self.request_timeout)
+            .request_body(
+                commands::PAUSE,
+                serde_json::json!({ "threadId": thread_id }),
+                self.request_timeout,
+            )
             .await
     }
 
     pub async fn next(&self, thread_id: i64) -> Result<Value> {
-        self.step(thread_id, commands::NEXT).await
+        self.resume(thread_id, commands::NEXT).await
     }
 
     pub async fn step_in(&self, thread_id: i64) -> Result<Value> {
-        self.step(thread_id, commands::STEP_IN).await
+        self.resume(thread_id, commands::STEP_IN).await
     }
 
     pub async fn step_out(&self, thread_id: i64) -> Result<Value> {
-        self.step(thread_id, commands::STEP_OUT).await
+        self.resume(thread_id, commands::STEP_OUT).await
     }
 
-    async fn step(&self, thread_id: i64, command: &str) -> Result<Value> {
+    /// Send a request that resumes execution.
+    ///
+    /// 4D never emits `continued` (issue #4), so the request itself is the
+    /// only sign that execution restarted. 4D also sends the next `stopped`
+    /// event *before* the reply (issue #8), so the session is marked
+    /// running before sending; marking it afterwards would erase that stop.
+    async fn resume(&self, thread_id: i64, command: &str) -> Result<Value> {
         self.require_active().await?;
+        let before = {
+            let mut inner = self.inner.write().await;
+            let before = (inner.lifecycle, inner.execution.clone());
+            inner.execution.running = true;
+            inner.execution.stopped = false;
+            if inner.lifecycle == Lifecycle::Stopped {
+                inner.lifecycle = Lifecycle::Running;
+            }
+            before
+        };
         let result = self
             .dap
             .request_body(
@@ -602,22 +640,23 @@ impl DebugSession {
                 serde_json::json!({ "threadId": thread_id }),
                 self.request_timeout,
             )
-            .await?;
-        self.note_resumed().await;
-        Ok(result)
-    }
-
-    /// The real 4D adapter never emits a `continued` event, so a
-    /// successful resume request is the only signal that execution
-    /// restarted (issue #4). A subsequent `stopped` event still flips
-    /// the state back through the normal event forwarder.
-    async fn note_resumed(&self) {
-        let mut inner = self.inner.write().await;
-        inner.execution.running = true;
-        inner.execution.stopped = false;
-        if inner.lifecycle == Lifecycle::Stopped {
-            inner.lifecycle = Lifecycle::Running;
+            .await;
+        // A refused request did not resume anything: put the state back,
+        // unless an event has changed it meanwhile. A timeout is not a
+        // refusal; 4D answers late when the resumed code blocks.
+        if let Err(e) = &result
+            && e.code != ErrorCode::DapRequestTimeout
+        {
+            let (lifecycle, execution) = before;
+            let mut inner = self.inner.write().await;
+            if inner.execution.stop_generation == execution.stop_generation
+                && !inner.lifecycle.is_terminal()
+            {
+                inner.lifecycle = lifecycle;
+                inner.execution = execution;
+            }
         }
+        result
     }
 
     /// Disconnect the DAP session. Never terminates the debuggee unless the

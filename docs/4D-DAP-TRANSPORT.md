@@ -90,18 +90,21 @@ breakpoints before instrumented lines executed. Full chain verified:
   `AdminWorker` is listed); use the `threadId` from the `stopped` event.
 - `disconnect` releases a breakpoint-stopped debuggee, which then runs
   to completion — the server stays resident.
-- **Breakpoint line-table offset (issue #2).** The adapter's method line
-  table reserves up to two header lines, so `setBreakpoints` line N
-  binds at file line N−offset while `stackTrace` still reports correct
-  file lines. Verified on 4D Server 21.2 (interpreted mode) across seven
-  probe methods: offset is 0 when line 1 is `//%attributes ...`, 1 when
-  `#DECLARE` appears within the first two lines, otherwise 2. The
+- **Breakpoint line-table offset (issues #2 and #9).** The adapter counts
+  two header lines, so `setBreakpoints` line N binds at file line N−2
+  while `stackTrace` still reports correct file lines. The offset is 0
+  when line 1 is `//%attributes ...`. Verified on 4D Server 21.2
+  (interpreted mode) with methods with and without `#DECLARE`, with a
+  leading comment, CRLF line ends or a byte order mark, and a class. The
   bridge compensates automatically for `.4dm` sources (see
   `dap_line_offset` in `src/daemon/rpc.rs`); stored breakpoints remain
   in file-accurate line space.
 - The adapter never emits `continued`: after a successful
   `continue`/step request the bridge marks the session running itself
-  (issue #4); the next `stopped` event restores stopped state.
+  (issue #4); the next `stopped` event restores stopped state. That event
+  usually arrives *before* the reply to the request (issue #8).
+- `continue` needs `threadId`: without it 4D ignores later breakpoints
+  until the next attach (issue #10).
 - `evaluate` without `frameId` returns an empty result while stopped;
   the bridge defaults to the top stack frame of the stopped thread
   (issue #5). While running, evaluate still works without a frame —
