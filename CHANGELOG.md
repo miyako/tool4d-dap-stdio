@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+Fixes for issues #8–#14, checked against 4D Server 21.2:
+
+- **#8 State after stepping**: 4D sends the next `stopped` event before
+  the reply to the step or continue request, and the reply then marked the
+  session running. It is now marked running before the request is sent, so
+  `inspect` works after every step.
+- **#9 `#DECLARE` line offset**: breakpoints stopped one line early in
+  methods starting with `#DECLARE`. The offset is now 0 with
+  `//%attributes` on line 1 (also after a byte order mark), otherwise 2.
+- **#10 `continue` without a thread**: resumes the stopped thread instead
+  of sending no thread, which made 4D ignore later breakpoints. With no
+  stopped thread, continue and step fail with `SESSION_NOT_STOPPED`.
+- **#11 Late `wait`**: waiting for `stopped` without a cursor returns the
+  current stop at once if the session is already stopped.
+- **#12 Launch**: `publication_port` is found anywhere in the settings
+  file. A failed launch stops the process it started. A process that exits
+  early is reported at once (`PROCESS_EXITED`, with its stderr). A
+  handshake refused during startup is retried. The process id is in
+  `target.pid`.
+- **#13 Scenario result**: a failed step gives `ok: false`, an error code
+  and a non-zero exit code; step results stay in `data`, with the server's
+  process id in `data.pid`.
+- **Windows, captured output**: the first command starts the daemon, which
+  kept the caller's output pipe open, so a script capturing the output
+  waited forever. The daemon no longer inherits it.
+- **#14 Warnings**: results carry `warnings` when 4D keeps class-file
+  breakpoints that were removed, and when an `evaluate` result may hide an
+  error. See "Known 4D limits" in `docs/DAP-COMPATIBILITY.md`.
+
 Fixes for issues #2–#7 reported against 0.2.0:
 
 - **#2 Breakpoint line offset**: the 4D adapter's method line table

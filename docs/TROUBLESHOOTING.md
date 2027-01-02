@@ -31,12 +31,10 @@ Stack/scopes/variables/evaluate require a stopped debuggee. Use
 
 ## Breakpoints stop on the wrong line in `.4dm` files
 
-The 4D adapter's method line table reserves up to two header lines that
-may be absent from the source file, so a breakpoint requested at file
-line N can bind ~2 lines early (or never, near the top of the file).
-The bridge auto-compensates: it inspects the first two lines of each
-`.4dm` source and shifts the requested line by 0–2 (`//%attributes` on
-line 1 → 0, `#DECLARE` in the first two lines → 1, otherwise → 2).
+The 4D adapter counts two header lines that may be absent from the source
+file, so a breakpoint requested at file line N would bind two lines early.
+The bridge compensates: it adds 2 to the requested line of a `.4dm`
+source, unless line 1 is `//%attributes`.
 If your methods use a different header convention and stops still land
 on the wrong line, the compensation may need extending — capture the
 requested vs. actual line and file an issue.

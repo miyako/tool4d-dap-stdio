@@ -120,7 +120,7 @@ pub fn tool_definitions() -> Value {
         ),
         tool(
             "debug_continue",
-            "Continue execution (non-blocking unless waitForStop)",
+            "Continue the stopped thread (non-blocking unless waitForStop)",
             json!({
                 "type": "object",
                 "properties": {
@@ -157,7 +157,7 @@ pub fn tool_definitions() -> Value {
         tool("debug_step_out", "Step out on a thread", tool_args_thread()),
         tool(
             "debug_wait_for_stop",
-            "Wait for the next stopped event",
+            "Wait for a stop. Returns the current stop at once if already stopped; pass `after` (an event id) to wait for a newer one",
             json!({
                 "type": "object",
                 "properties": {
@@ -262,7 +262,7 @@ pub fn tool_definitions() -> Value {
                 "properties": {
                     "sessionId": { "type": "string" },
                     "kind": { "type": "string" },
-                    "after": { "type": "integer", "default": 0 },
+                    "after": { "type": "integer", "description": "Event id to wait after; defaults to events from now on, except that kind `stopped` returns the current stop" },
                     "timeoutMs": { "type": "integer", "default": 30000 }
                 },
                 "additionalProperties": false

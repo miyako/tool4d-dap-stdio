@@ -9,7 +9,7 @@ use crate::core::errors::{BridgeError, ErrorCode, Result};
 use crate::core::session::{DebugSession, TargetInfo};
 use crate::core::state::{ProcessOwnership, TargetKind};
 use crate::dap::message::commands;
-use crate::process::launcher::{LaunchSpec, spawn_captured};
+use crate::process::launcher::{LaunchSpec, Supervisor, spawn_captured};
 use crate::process::readiness::{DEFAULT_DEBUGGER_PORT, debugger_port_from_project};
 use crate::transport::envelope::EnvelopeMode;
 use crate::transport::{StdioSpec, TcpTransport, WebSocketTransport};
@@ -88,7 +88,13 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
                     BridgeError::new(ErrorCode::InvalidArgument, "breakpoints must be an array")
                 })?;
             let offset = dap_line_offset(state, source).await;
-            let result = s.set_breakpoints(&remote, points.clone(), offset).await?;
+            let kept: Vec<u64> = points
+                .iter()
+                .filter_map(|p| p.get("line").and_then(|v| v.as_u64()))
+                .collect();
+            let stale = stale_class_lines(&s.breakpoints().await, &remote, &kept);
+            let mut result = s.set_breakpoints(&remote, points.clone(), offset).await?;
+            warn_stale_class_lines(&mut result, &[(source.to_string(), stale)]);
             tracing::debug!(%remote, ?points, ?result, offset, "breakpoints.set");
             Ok(result)
         }
@@ -109,8 +115,11 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
                 ],
                 None => s.breakpoint_sources().await,
             };
+            let current = s.breakpoints().await;
+            let mut stale = Vec::new();
             for src in &sources {
                 s.set_breakpoints(src, Vec::new(), 0).await?;
+                stale.push((src.clone(), stale_class_lines(&current, src, &[])));
             }
             // Report local paths to the caller.
             let cleared: Vec<String> = sources
@@ -122,7 +131,9 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
                         .unwrap_or_else(|| src.clone())
                 })
                 .collect();
-            Ok(json!({ "cleared": cleared }))
+            let mut result = json!({ "cleared": cleared });
+            warn_stale_class_lines(&mut result, &stale);
+            Ok(result)
         }
         "breakpoints.setExceptionBreakpoints" => {
             let s = resolve_session(state, params).await?;
@@ -145,10 +156,12 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
                 .unwrap_or_default();
             let current = s.breakpoints().await;
             let mut kept: Vec<Value> = Vec::new();
-            for bp in current {
+            let mut kept_lines: Vec<u64> = Vec::new();
+            for bp in &current {
                 if bp.get("source").and_then(|v| v.as_str()) == Some(remote.as_str()) {
                     let line = bp.get("line").and_then(|v| v.as_u64()).unwrap_or(0);
                     if !remove_lines.contains(&line) {
+                        kept_lines.push(line);
                         kept.push(json!({
                             "line": line,
                             "condition": bp.get("condition"),
@@ -158,7 +171,10 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
                 }
             }
             let offset = dap_line_offset(state, source).await;
-            Ok(s.set_breakpoints(&remote, kept, offset).await?)
+            let stale = stale_class_lines(&current, &remote, &kept_lines);
+            let mut result = s.set_breakpoints(&remote, kept, offset).await?;
+            warn_stale_class_lines(&mut result, &[(source.to_string(), stale)]);
+            Ok(result)
         }
         "execution.continue" => exec_control(state, params, ExecOp::Continue).await,
         "execution.pause" => exec_control(state, params, ExecOp::Pause).await,
@@ -227,12 +243,15 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
                     ));
                 }
             }
-            Ok(s.evaluate(
-                expression,
-                frame_id,
-                params.get("context").and_then(|v| v.as_str()),
-            )
-            .await?)
+            let mut result = s
+                .evaluate(
+                    expression,
+                    frame_id,
+                    params.get("context").and_then(|v| v.as_str()),
+                )
+                .await?;
+            warn_doubtful_result(&mut result);
+            Ok(result)
         }
         "events.list" => {
             let s = resolve_session(state, params).await?;
@@ -251,7 +270,7 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
             let kind = params.get("kind").and_then(|v| v.as_str());
             let after = match params.get("after").and_then(|v| v.as_u64()) {
                 Some(a) => a,
-                None => s.last_event_id().await,
+                None => s.default_wait_cursor(kind).await,
             };
             let timeout = Duration::from_millis(
                 params
@@ -266,7 +285,7 @@ pub async fn dispatch(state: &DaemonState, request: &IpcRequest) -> Result<Value
             let s = resolve_session(state, params).await?;
             let after = match params.get("after").and_then(|v| v.as_u64()) {
                 Some(a) => a,
-                None => s.last_event_id().await,
+                None => s.default_wait_cursor(Some("stopped")).await,
             };
             let timeout = Duration::from_millis(
                 params
@@ -296,14 +315,13 @@ fn req_str<'a>(params: &'a Value, key: &str) -> Result<&'a str> {
 }
 
 /// Lines to add to a requested breakpoint line before sending it to the
-/// 4D adapter (issue #2). Verified live against 4D Server 21.2 in
-/// interpreted mode: the adapter's method line table reserves up to two
-/// header lines, so a breakpoint requested at file line N binds at file
-/// line N-offset. The shift depends on the method's own header lines:
+/// 4D adapter (issues #2 and #9). Verified live against 4D Server 21.2 in
+/// interpreted mode, for methods and class files: the adapter counts two
+/// header lines that are not in the source file, unless the file has its
+/// own `//%attributes` line. So a breakpoint sent for file line N binds at:
 ///
-/// - first line `//%attributes ...`      -> offset 0 (covers both slots)
-/// - `#DECLARE` within the first 2 lines -> offset 1
-/// - anything else                       -> offset 2
+/// - first line `//%attributes ...` -> line N   (add 0)
+/// - anything else                  -> line N-2 (add 2)
 ///
 /// Only `.4dm` sources are compensated; unreadable files get 0 (no
 /// adjustment) so non-4D sources are never shifted.
@@ -320,24 +338,89 @@ async fn dap_line_offset(state: &DaemonState, source: &str) -> u64 {
         candidates.push(local);
     }
     for path in candidates {
-        if let Ok(text) = tokio::fs::read_to_string(&path).await {
-            let mut lines = text.lines().map(str::trim_start);
-            let first = lines.next().unwrap_or("");
-            let second = lines.next().unwrap_or("");
-            return header_line_offset(first, second);
+        if let Ok(bytes) = tokio::fs::read(&path).await {
+            return header_line_offset(&String::from_utf8_lossy(&bytes));
         }
     }
     0
 }
 
 /// Pure classification behind [`dap_line_offset`], split out for tests.
-fn header_line_offset(first: &str, second: &str) -> u64 {
-    if first.starts_with("//%attributes") {
+fn header_line_offset(text: &str) -> u64 {
+    // Editors may write a byte order mark; it is not part of the line.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if text
+        .trim_start_matches([' ', '\t'])
+        .starts_with("//%attributes")
+    {
         0
-    } else if first.starts_with("#DECLARE") || second.starts_with("#DECLARE") {
-        1
     } else {
         2
+    }
+}
+
+/// Add a message to the result's `warnings` array.
+fn push_warning(result: &mut Value, message: String) {
+    if let Some(obj) = result.as_object_mut()
+        && let Some(list) = obj
+            .entry("warnings")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+    {
+        list.push(Value::from(message));
+    }
+}
+
+/// Point out `evaluate` answers that look like success but may not be
+/// (issue #14). Observed on 4D Server 21.2: while running, every
+/// expression gives an empty result, valid or not, even `1+1`; while
+/// stopped, some errors come back as a text value `"## Error n -10508"`
+/// (localized).
+fn warn_doubtful_result(result: &mut Value) {
+    let Some(value) = result.get("result").and_then(|v| v.as_str()) else {
+        return;
+    };
+    let error_text = value.trim_matches('"').strip_prefix("## ");
+    if value.is_empty() {
+        push_warning(
+            result,
+            "4D returned an empty result. While the debuggee is running it does so for every expression, valid or not; an error can appear later as an `exception` stop on the first line of the next method that runs. To read a value, evaluate while stopped.".into(),
+        );
+    } else if error_text
+        .and_then(|t| t.split_whitespace().last())
+        .is_some_and(|n| n.parse::<i64>().is_ok())
+    {
+        push_warning(
+            result,
+            "This value looks like a 4D error number, so the expression may have failed.".into(),
+        );
+    }
+}
+
+/// Lines of a class file whose breakpoints this request takes away. 4D
+/// keeps stopping there until the server restarts (issue #14); breakpoints
+/// in methods are removed normally.
+fn stale_class_lines(current: &[Value], source: &str, kept: &[u64]) -> Vec<u64> {
+    let path = source.replace('\\', "/").to_ascii_lowercase();
+    if !(path.contains("/classes/") && path.ends_with(".4dm")) {
+        return Vec::new();
+    }
+    current
+        .iter()
+        .filter(|bp| bp.get("source").and_then(|v| v.as_str()) == Some(source))
+        .filter_map(|bp| bp.get("line").and_then(|v| v.as_u64()))
+        .filter(|line| !kept.contains(line))
+        .collect()
+}
+
+fn warn_stale_class_lines(result: &mut Value, stale: &[(String, Vec<u64>)]) {
+    for (source, lines) in stale.iter().filter(|(_, lines)| !lines.is_empty()) {
+        push_warning(
+            result,
+            format!(
+                "4D does not remove breakpoints from class files: it can still stop at line(s) {lines:?} of {source}"
+            ),
+        );
     }
 }
 
@@ -356,6 +439,22 @@ async fn thread_id_param(params: &Value, session: &DebugSession) -> Result<i64> 
         .execution
         .thread_id
         .ok_or_else(|| BridgeError::new(ErrorCode::InvalidArgument, "threadId is required"))
+}
+
+/// Thread to resume: explicit param, else the thread that is stopped now.
+/// Sending the request without a thread is not an option (issue #10).
+async fn resume_thread_param(params: &Value, session: &DebugSession) -> Result<i64> {
+    if let Some(t) = params.get("threadId").and_then(|v| v.as_i64()) {
+        return Ok(t);
+    }
+    let execution = session.status().await.execution;
+    match execution.thread_id {
+        Some(t) if execution.stopped => Ok(t),
+        _ => Err(BridgeError::new(
+            ErrorCode::SessionNotStopped,
+            "no stopped thread to resume; wait for a stop first, or pass a thread id",
+        )),
+    }
 }
 
 async fn session_attach(state: &DaemonState, params: &Value) -> Result<Value> {
@@ -387,6 +486,7 @@ async fn session_attach(state: &DaemonState, params: &Value) -> Result<Value> {
             .get("endpoint")
             .and_then(|v| v.as_str())
             .map(String::from),
+        pid: None,
     };
 
     let session = match transport_kind {
@@ -525,6 +625,7 @@ async fn session_launch_stdio(state: &DaemonState, params: &Value) -> Result<Val
         process_ownership: ProcessOwnership::LaunchedByBridge,
         executable: Some(executable),
         endpoint: None,
+        pid: None, // filled in by `launch_stdio` once spawned
     };
     let id = state.manager.new_session_id();
     let session =
@@ -585,6 +686,13 @@ async fn session_launch_tcp(state: &DaemonState, params: &Value) -> Result<Value
         cwd: params.get("cwd").and_then(|v| v.as_str()).map(String::from),
         dap_flag: false,
     };
+    let envelope = params
+        .get("envelope")
+        .and_then(|v| v.as_str())
+        .map(EnvelopeMode::parse)
+        .transpose()?
+        .unwrap_or_default();
+
     let spawned = spawn_captured(&spec).await?;
 
     let host = params
@@ -601,20 +709,10 @@ async fn session_launch_tcp(state: &DaemonState, params: &Value) -> Result<Value
     let addr = format!("{host}:{port}");
     let endpoint = format!("tcp://{addr}");
 
-    let envelope = params
-        .get("envelope")
-        .and_then(|v| v.as_str())
-        .map(EnvelopeMode::parse)
-        .transpose()?
-        .unwrap_or_default();
-
     let mut stdout_lines = spawned.stdout_lines;
-    let mut child = spawned.child;
-    let (exit_tx, exit_rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(async move {
-        let code = child.wait().await.ok().and_then(|s| s.code());
-        let _ = exit_tx.send(code);
-    });
+    let stderr_tail = spawned.stderr_tail;
+    let (supervisor, mut exit_rx) = Supervisor::spawn(spawned.child);
+    let pid = supervisor.pid;
 
     let content_length = params
         .get("transport")
@@ -627,7 +725,7 @@ async fn session_launch_tcp(state: &DaemonState, params: &Value) -> Result<Value
     // builds that don't print the marker still work.
     let deadline = tokio::time::Instant::now() + timeout;
     let mut saw_ready_marker = false;
-    let transport = loop {
+    let mut transport = loop {
         // Drain any queued stdout lines; DAP_READY short-circuits the wait.
         while let Ok(line) = stdout_lines.try_recv() {
             if line.contains("DAP_READY") {
@@ -637,13 +735,25 @@ async fn session_launch_tcp(state: &DaemonState, params: &Value) -> Result<Value
         match TcpTransport::connect(&addr, content_length, envelope).await {
             Ok(t) => break t,
             Err(e) => {
-                if tokio::time::Instant::now() >= deadline {
+                if let Ok(code) = exit_rx.try_recv() {
+                    let (stderr, _, _) = stderr_tail.lock().await.snapshot();
+                    let status = code.map_or("by signal".to_string(), |c| format!("with code {c}"));
                     return Err(BridgeError::new(
+                        ErrorCode::ProcessExited,
+                        format!(
+                            "the launched process exited {status} before its DAP endpoint {addr} opened"
+                        ),
+                    )
+                    .details(json!({ "pid": pid, "exitCode": code, "stderr": stderr })));
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    let error = BridgeError::new(
                         ErrorCode::ConnectionTimeout,
                         format!(
-                            "timed out waiting for 4D DAP endpoint {addr} (DAP_READY seen: {saw_ready_marker}, last error: {e})"
+                            "timed out waiting for 4D DAP endpoint {addr} (DAP_READY seen: {saw_ready_marker}, last error: {e}); if the project publishes on another port, pass --port"
                         ),
-                    ));
+                    );
+                    return Err(stop_after_failed_launch(supervisor, error).await);
                 }
                 tokio::time::sleep(Duration::from_millis(150)).await;
             }
@@ -670,25 +780,56 @@ async fn session_launch_tcp(state: &DaemonState, params: &Value) -> Result<Value
         process_ownership: ProcessOwnership::LaunchedByBridge,
         executable: Some(executable),
         endpoint: Some(endpoint),
+        pid,
     };
-    let id = state.manager.new_session_id();
-    let session = DebugSession::attach_spawned(
-        id,
-        transport,
-        command,
-        establish_args,
-        target,
-        Duration::from_millis(
-            params
-                .get("timeoutMs")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(15_000),
-        ),
-        exit_rx,
-    )
-    .await?;
+    let request_timeout = Duration::from_millis(
+        params
+            .get("timeoutMs")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(15_000),
+    );
+    let mut attempt = 1;
+    let session = loop {
+        let outcome = DebugSession::attach_spawned(
+            state.manager.new_session_id(),
+            transport,
+            command,
+            establish_args.clone(),
+            target.clone(),
+            request_timeout,
+        )
+        .await;
+        let error = match outcome {
+            Ok(session) => break session,
+            Err(e) => e,
+        };
+        // 4D opens the port shortly before it accepts a debugger, so now
+        // and then the first `initialize` is refused (4D Server 21.2).
+        if error.code == ErrorCode::DapProtocolError && attempt < HANDSHAKE_ATTEMPTS {
+            attempt += 1;
+            tracing::debug!(attempt, %error, "launch: handshake refused, trying again");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if let Ok(t) = TcpTransport::connect(&addr, content_length, envelope).await {
+                transport = t;
+                continue;
+            }
+        }
+        return Err(stop_after_failed_launch(supervisor, error).await);
+    };
+    session.track_exit(exit_rx).await;
     state.manager.insert(session.clone()).await;
     Ok(serde_json::to_value(session.status().await).unwrap_or(Value::Null))
+}
+
+/// Tries to complete the DAP handshake with a server that is starting.
+const HANDSHAKE_ATTEMPTS: u32 = 5;
+
+/// Stop the process a failed launch started. The caller gets no session,
+/// so it would have no way to find that process later (issue #12).
+async fn stop_after_failed_launch(supervisor: Supervisor, error: BridgeError) -> BridgeError {
+    let pid = supervisor.pid;
+    supervisor.stop().await;
+    error.details(json!({ "pid": pid, "processStopped": true }))
 }
 
 enum ExecOp {
@@ -701,7 +842,10 @@ enum ExecOp {
 
 async fn exec_control(state: &DaemonState, params: &Value, op: ExecOp) -> Result<Value> {
     let s = resolve_session(state, params).await?;
-    let thread_id = params.get("threadId").and_then(|v| v.as_i64());
+    let thread_id = match op {
+        ExecOp::Pause => thread_id_param(params, &s).await?,
+        _ => resume_thread_param(params, &s).await?,
+    };
     // For `--wait`, capture the event cursor *before* issuing the resume
     // request; otherwise a fast stop could already be published by the
     // time we look and the wait would skip the very event we want
@@ -719,14 +863,9 @@ async fn exec_control(state: &DaemonState, params: &Value, op: ExecOp) -> Result
     let result = match op {
         ExecOp::Continue => s.continue_exec(thread_id).await?,
         ExecOp::Pause => s.pause(thread_id).await?,
-        ExecOp::StepOver | ExecOp::StepInto | ExecOp::StepOut => {
-            let tid = thread_id_param(params, &s).await?;
-            match op {
-                ExecOp::StepOver => s.next(tid).await?,
-                ExecOp::StepInto => s.step_in(tid).await?,
-                _ => s.step_out(tid).await?,
-            }
-        }
+        ExecOp::StepOver => s.next(thread_id).await?,
+        ExecOp::StepInto => s.step_in(thread_id).await?,
+        ExecOp::StepOut => s.step_out(thread_id).await?,
     };
 
     // Optionally wait for the subsequent stopped/terminated event (§9.7).
@@ -850,24 +989,59 @@ fn annotate_stack(value: &mut Value, map: &crate::source_map::SourceMap) {
 
 #[cfg(test)]
 mod tests {
-    use super::header_line_offset;
+    use super::*;
 
     #[test]
     fn breakpoint_line_offset_matches_live_4d_behavior() {
-        // Verified against 4D Server 21.2 (interpreted mode), issue #2.
-        assert_eq!(header_line_offset("//%attributes = {}", "var $a := 1"), 0);
-        assert_eq!(
-            header_line_offset("// comment", "#DECLARE() -> $r : Object"),
-            1
-        );
-        assert_eq!(
-            header_line_offset("#DECLARE() -> $r : Object", "var $a := 1"),
-            1
-        );
-        assert_eq!(header_line_offset("// comment", "var $a := 1"), 2);
-        assert_eq!(header_line_offset("var $a := 1", "var $b := 2"), 2);
-        // //%attributes is only recognized on the first line.
-        assert_eq!(header_line_offset("// comment", "//%attributes = {}"), 2);
-        assert_eq!(header_line_offset("", ""), 2);
+        // Verified against 4D Server 21.2 (interpreted), issues #2 and #9.
+        for (text, offset) in [
+            ("//%attributes = {}\nvar $a := 1", 0),
+            ("\u{feff}//%attributes = {}\nvar $a := 1", 0),
+            ("#DECLARE() -> $r : Object\nvar $a := 1", 2),
+            ("// comment\n#DECLARE() -> $r : Object", 2),
+            ("Class constructor()\n", 2),
+            ("var $a := 1\r\nvar $b := 2", 2),
+            // //%attributes is only recognized on the first line.
+            ("// comment\n//%attributes = {}", 2),
+            ("\n//%attributes = {}", 2),
+            ("", 2),
+        ] {
+            assert_eq!(header_line_offset(text), offset, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn removing_class_breakpoints_warns() {
+        let class = "/p/Project/Sources/Classes/Invoice.4dm";
+        let method = "/p/Project/Sources/Methods/total.4dm";
+        let current = [
+            json!({ "source": class, "line": 5 }),
+            json!({ "source": class, "line": 9 }),
+            json!({ "source": method, "line": 3 }),
+        ];
+        assert_eq!(stale_class_lines(&current, class, &[9, 12]), vec![5]);
+        assert_eq!(stale_class_lines(&current, class, &[5, 9]), vec![0; 0]);
+        assert_eq!(stale_class_lines(&current, method, &[]), vec![0; 0]);
+
+        let mut result = json!({ "cleared": [class] });
+        warn_stale_class_lines(&mut result, &[(method.into(), vec![])]);
+        assert!(result.get("warnings").is_none());
+        warn_stale_class_lines(&mut result, &[(class.into(), vec![5])]);
+        assert!(result["warnings"][0].as_str().unwrap().contains("[5]"));
+    }
+
+    #[test]
+    fn doubtful_evaluate_results_warn() {
+        for (value, warns) in [
+            ("", true),
+            ("\"## Erreur n° -10508\"", true),
+            ("\"\"", false), // an empty text, as 4D returns it
+            ("0", false),
+            ("\"## Heading\"", false),
+        ] {
+            let mut result = json!({ "result": value, "variablesReference": 0 });
+            warn_doubtful_result(&mut result);
+            assert_eq!(result.get("warnings").is_some(), warns, "{value}");
+        }
     }
 }

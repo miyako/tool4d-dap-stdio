@@ -46,6 +46,10 @@ DAP on port 19815 (or `publication_port + 2` from the project's
 the pipe-based DAP launch for adapters that speak DAP on stdio.
 `websocket` launch remains unsupported.
 
+The process id is in `target.pid`: `disconnect` leaves the server running.
+If the launch fails, the bridge stops the process it started and gives its
+id in `error.details`.
+
 ### Breakpoints
 
 ```sh
@@ -67,7 +71,10 @@ the pipe-based DAP launch for adapters that speak DAP on stdio.
 ```
 
 `--wait` blocks until the next `stopped` event; it never reports a stop
-merely because the control request was accepted.
+merely because the control request was accepted. Without `--thread`, a
+command resumes the thread that is stopped; if none is, it fails with
+`SESSION_NOT_STOPPED`. `pause` does not work on 4D Server 21.2, see
+[DAP-COMPATIBILITY.md](DAP-COMPATIBILITY.md#known-4d-limits).
 
 ### Inspection (requires a stopped session)
 
@@ -80,7 +87,9 @@ merely because the control request was accepted.
 ```
 
 Evaluation may execute code in the debuggee; it is policy-gated
-(`security.allow_evaluate`).
+(`security.allow_evaluate`). Results may carry a `warnings` array, for
+example when 4D returned an empty result that does not show whether the
+expression was valid.
 
 ### Events and waits
 
@@ -89,6 +98,11 @@ Evaluation may execute code in the debuggee; it is policy-gated
 4d-debugger wait --event stopped --timeout 30s [--after N]
 4d-debugger snapshot
 ```
+
+`wait --event stopped` returns the current stop at once if the session is
+already stopped, so it can follow a trigger such as `inspect evaluate` or
+`execution continue`. Pass `--after <event_id>` to wait for a newer stop.
+Other events are waited for from the time of the call.
 
 `--follow` streams events continuously (JSONL in `--format json`).
 
@@ -116,6 +130,11 @@ in-memory sessions are reported lost — there is no silent reconnect.
 4d-debugger scenario validate ./scenario.json
 4d-debugger scenario run ./scenario.json --format json
 ```
+
+If a step fails, the run stops there: `ok` is `false`, `error` holds the
+step's error code, the exit code is not zero, and `data.steps` still holds
+the results so far. A server that the scenario launched is left running;
+its process id is `data.pid`.
 
 ### MCP / proxy
 

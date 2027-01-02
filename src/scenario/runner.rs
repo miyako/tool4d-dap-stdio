@@ -16,6 +16,25 @@ pub struct StepResult {
     pub detail: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<ErrorCode>,
+}
+
+impl StepResult {
+    fn new(index: usize, action: String, outcome: &Result<Value>) -> Self {
+        let error = outcome.as_ref().err();
+        Self {
+            index,
+            action,
+            ok: error.is_none(),
+            detail: match outcome {
+                Ok(detail) => Some(detail.clone()),
+                Err(e) => e.details.clone(),
+            },
+            error: error.map(|e| e.message.clone()),
+            error_code: error.map(|e| e.code),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -24,176 +43,45 @@ pub struct ScenarioResult {
     pub ok: bool,
     pub steps: Vec<StepResult>,
     pub session_id: Option<String>,
+    /// Process the scenario started. It is left running, so the caller
+    /// needs the id to stop it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    /// The error behind `failure`; the CLI reports it in the envelope.
+    #[serde(skip)]
+    pub error: Option<BridgeError>,
 }
 
 /// Execute a scenario against the daemon. Deterministic step ordering,
 /// explicit timeouts, stop on first failed assertion (§9B).
 pub async fn run_scenario(scenario: &Scenario, client: &DaemonClient) -> Result<ScenarioResult> {
-    let mut results = Vec::new();
+    let mut results: Vec<StepResult> = Vec::new();
     let mut session_id: Option<String> = None;
-    let mut failure: Option<String> = None;
+    let mut pid: Option<u64> = None;
+    let mut error: Option<BridgeError> = None;
 
     // Optional target setup: launch or attach before steps.
-    if let Some(target) = &scenario.file.target {
-        // `project` selects the real 4D flow: spawn
-        // `<executable> --project <p> --dap` and attach to the
-        // Content-Length DAP listener (same as `launch --transport tcp`).
-        if let Some(project) = &target.project {
-            let Some(exe) = &target.executable else {
-                failure =
-                    Some("target.project requires target.executable (the 4D Server binary)".into());
-                results.push(StepResult {
-                    index: 0,
-                    action: "launch".into(),
-                    ok: false,
-                    detail: None,
-                    error: failure.clone(),
-                });
-                return Ok(ScenarioResult {
-                    schema_version: 1,
-                    ok: false,
-                    steps: results,
-                    session_id,
-                    failure,
-                });
-            };
-            match client
-                .call(
-                    "session.launch",
-                    json!({
-                        "executable": exe,
-                        "project": project,
-                        "args": [],
-                        "transport": "tcp",
-                        "timeoutMs": 60000,
-                    }),
-                )
-                .await
-            {
-                Ok(status) => {
-                    session_id = status
-                        .get("session_id")
-                        .or_else(|| status.get("sessionId"))
-                        .and_then(|v| v.as_str())
-                        .map(String::from);
-                    results.push(StepResult {
-                        index: 0,
-                        action: "launch".into(),
-                        ok: true,
-                        detail: Some(status),
-                        error: None,
-                    });
-                }
-                Err(e) => {
-                    failure = Some(format!("launch failed: {}", e.message));
-                    results.push(StepResult {
-                        index: 0,
-                        action: "launch".into(),
-                        ok: false,
-                        detail: None,
-                        error: Some(e.message),
-                    });
-                    return Ok(ScenarioResult {
-                        schema_version: 1,
-                        ok: false,
-                        steps: results,
-                        session_id,
-                        failure,
-                    });
-                }
+    if let Some((action, outcome)) = establish(scenario, client).await {
+        results.push(StepResult::new(0, action.into(), &outcome));
+        match outcome {
+            Ok(status) => {
+                session_id = status
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                pid = status.pointer("/target/pid").and_then(|v| v.as_u64());
             }
-        } else if let Some(exe) = &target.executable {
-            match client
-                .call(
-                    "session.launch_stdio",
-                    json!({
-                        "executable": exe,
-                        "args": [],
-                        "dap": true,
-                        "timeoutMs": 15000,
-                    }),
-                )
-                .await
-            {
-                Ok(status) => {
-                    session_id = status
-                        .get("session_id")
-                        .or_else(|| status.get("sessionId"))
-                        .and_then(|v| v.as_str())
-                        .map(String::from);
-                    results.push(StepResult {
-                        index: 0,
-                        action: "launch".into(),
-                        ok: true,
-                        detail: Some(status),
-                        error: None,
-                    });
-                }
-                Err(e) => {
-                    failure = Some(format!("launch failed: {}", e.message));
-                    results.push(StepResult {
-                        index: 0,
-                        action: "launch".into(),
-                        ok: false,
-                        detail: None,
-                        error: Some(e.message),
-                    });
-                    return Ok(ScenarioResult {
-                        schema_version: 1,
-                        ok: false,
-                        steps: results,
-                        session_id,
-                        failure,
-                    });
-                }
-            }
-        } else if let Some(att) = &target.attach {
-            // The real 4D adapter speaks Content-Length DAP over TCP.
-            let mut params = json!({ "transport": "tcp" });
-            if let Some(h) = &att.host {
-                params["host"] = json!(h);
-            }
-            params["port"] = json!(att.port.unwrap_or(19815));
-            match client.call("session.attach", params).await {
-                Ok(status) => {
-                    session_id = status
-                        .get("session_id")
-                        .or_else(|| status.get("sessionId"))
-                        .and_then(|v| v.as_str())
-                        .map(String::from);
-                    results.push(StepResult {
-                        index: 0,
-                        action: "attach".into(),
-                        ok: true,
-                        detail: Some(status),
-                        error: None,
-                    });
-                }
-                Err(e) => {
-                    failure = Some(format!("attach failed: {}", e.message));
-                    results.push(StepResult {
-                        index: 0,
-                        action: "attach".into(),
-                        ok: false,
-                        detail: None,
-                        error: Some(e.message),
-                    });
-                    return Ok(ScenarioResult {
-                        schema_version: 1,
-                        ok: false,
-                        steps: results,
-                        session_id,
-                        failure,
-                    });
-                }
-            }
+            Err(e) => error = Some(prefix_error(format!("{action} failed"), e)),
         }
     }
 
     // Initial breakpoints.
     for bp in &scenario.file.breakpoints {
+        if error.is_some() {
+            break;
+        }
         let params = json!({
             "sessionId": session_id,
             "source": bp.file,
@@ -203,58 +91,27 @@ pub async fn run_scenario(scenario: &Scenario, client: &DaemonClient) -> Result<
                 "hitCondition": bp.hit_condition,
             }],
         });
-        match client.call("breakpoints.set", params).await {
-            Ok(detail) => results.push(StepResult {
-                index: results.len(),
-                action: format!("breakpoint {}:{}", bp.file, bp.line),
-                ok: true,
-                detail: Some(detail),
-                error: None,
-            }),
-            Err(e) => {
-                failure = Some(format!("breakpoint setup failed: {}", e.message));
-                results.push(StepResult {
-                    index: results.len(),
-                    action: format!("breakpoint {}:{}", bp.file, bp.line),
-                    ok: false,
-                    detail: None,
-                    error: Some(e.message),
-                });
-                break;
-            }
+        let outcome = client.call("breakpoints.set", params).await;
+        let action = format!("breakpoint {}:{}", bp.file, bp.line);
+        results.push(StepResult::new(results.len(), action, &outcome));
+        if let Err(e) = outcome {
+            error = Some(prefix_error("breakpoint setup failed".into(), e));
         }
     }
 
-    // Steps.
+    // Steps. Never continue implicitly after a failure (§9B).
     for (i, step) in scenario.file.steps.iter().enumerate() {
-        if failure.is_some() {
+        if error.is_some() {
             break;
         }
-        let index = results.len();
-        match run_step(client, session_id.as_deref(), step, i).await {
-            Ok(detail) => {
-                let action = describe_step(step);
-                results.push(StepResult {
-                    index,
-                    action,
-                    ok: true,
-                    detail: Some(detail),
-                    error: None,
-                });
-            }
-            Err(e) => {
-                let action = describe_step(step);
-                failure = Some(format!("step {} failed: {}", i + 1, e.message));
-                results.push(StepResult {
-                    index,
-                    action,
-                    ok: false,
-                    detail: None,
-                    error: Some(e.message),
-                });
-                // Never continue implicitly after a failure (§9B).
-                break;
-            }
+        let outcome = run_step(client, session_id.as_deref(), step, i).await;
+        results.push(StepResult::new(
+            results.len(),
+            describe_step(step),
+            &outcome,
+        ));
+        if let Err(e) = outcome {
+            error = Some(prefix_error(format!("step {} failed", i + 1), e));
         }
     }
 
@@ -280,11 +137,65 @@ pub async fn run_scenario(scenario: &Scenario, client: &DaemonClient) -> Result<
 
     Ok(ScenarioResult {
         schema_version: 1,
-        ok: failure.is_none(),
+        ok: error.is_none(),
         steps: results,
         session_id,
-        failure,
+        pid,
+        failure: error.as_ref().map(|e| e.message.clone()),
+        error,
     })
+}
+
+fn prefix_error(context: String, mut error: BridgeError) -> BridgeError {
+    error.message = format!("{context}: {}", error.message);
+    error
+}
+
+/// Launch or attach to the scenario's target. `None` when the scenario
+/// names no target and uses the current session.
+async fn establish(
+    scenario: &Scenario,
+    client: &DaemonClient,
+) -> Option<(&'static str, Result<Value>)> {
+    let target = scenario.file.target.as_ref()?;
+    // `project` selects the real 4D flow: spawn
+    // `<executable> --project <p> --dap` and attach to the Content-Length
+    // DAP listener (same as `launch --transport tcp`).
+    if let Some(project) = &target.project {
+        let Some(exe) = &target.executable else {
+            return Some((
+                "launch",
+                Err(BridgeError::new(
+                    ErrorCode::InvalidArgument,
+                    "target.project requires target.executable (the 4D Server binary)",
+                )),
+            ));
+        };
+        let params = json!({
+            "executable": exe,
+            "project": project,
+            "args": [],
+            "transport": "tcp",
+            "timeoutMs": 60000,
+        });
+        return Some(("launch", client.call("session.launch", params).await));
+    }
+    if let Some(exe) = &target.executable {
+        let params = json!({
+            "executable": exe,
+            "args": [],
+            "dap": true,
+            "timeoutMs": 15000,
+        });
+        return Some(("launch", client.call("session.launch_stdio", params).await));
+    }
+    let att = target.attach.as_ref()?;
+    // The real 4D adapter speaks Content-Length DAP over TCP.
+    let mut params = json!({ "transport": "tcp", "port": att.port.unwrap_or(19815) });
+    if let Some(h) = &att.host {
+        params["host"] = json!(h);
+    }
+    Some(("attach", client.call("session.attach", params).await))
 }
 
 fn describe_step(step: &Value) -> String {

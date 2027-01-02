@@ -425,6 +425,16 @@ async fn async_main(cli: Cli) -> i32 {
     }
 
     let command_name = command_label(&cli.command);
+    if let Command::Scenario {
+        action: ScenarioAction::Run { file },
+    } = &cli.command
+    {
+        let envelope = match run_scenario_file(file, &cli).await {
+            Ok(result) => scenario_envelope(command_name, result),
+            Err(e) => Envelope::err(command_name, None, &e),
+        };
+        return output::render(&envelope, &cli.global.format, cli.global.quiet);
+    }
     let result = dispatch(&cli, &config, command_name).await;
     let (envelope, exit_hint) = match result {
         Ok((data, session_id)) => (Envelope::ok(command_name, session_id, data), 0),
@@ -517,7 +527,7 @@ fn command_label(cmd: &Command) -> &'static str {
 async fn dispatch(cli: &Cli, config: &Config, _name: &str) -> Result<(Value, Option<String>)> {
     match &cli.command {
         Command::Daemon { action } => daemon_action(action, cli).await,
-        Command::Scenario { action } => scenario_action(action, cli).await,
+        Command::Scenario { action } => scenario_action(action).await,
         Command::Proxy { listen } => {
             crate::proxy::run_proxy(
                 listen,
@@ -578,38 +588,47 @@ async fn daemon_action(action: &DaemonAction, cli: &Cli) -> Result<(Value, Optio
     }
 }
 
-async fn scenario_action(action: &ScenarioAction, cli: &Cli) -> Result<(Value, Option<String>)> {
+async fn scenario_action(action: &ScenarioAction) -> Result<(Value, Option<String>)> {
     match action {
         ScenarioAction::Validate { file } => {
-            let text = tokio::fs::read_to_string(file).await.map_err(|e| {
-                BridgeError::new(
-                    ErrorCode::InvalidArgument,
-                    format!("cannot read {}: {e}", file.display()),
-                )
-            })?;
-            crate::scenario::validate_text(&text)?;
+            crate::scenario::validate_text(&read_scenario(file).await?)?;
             Ok((
                 json!({ "valid": true, "file": file.display().to_string() }),
                 None,
             ))
         }
-        ScenarioAction::Run { file } => {
-            let text = tokio::fs::read_to_string(file).await.map_err(|e| {
-                BridgeError::new(
-                    ErrorCode::InvalidArgument,
-                    format!("cannot read {}: {e}", file.display()),
-                )
-            })?;
-            let scenario = crate::scenario::Scenario::parse(&text)?;
-            let client = daemon_client(cli).await?;
-            let result = crate::scenario::run_scenario(&scenario, &client).await?;
-            let session = result.session_id.clone();
-            Ok((
-                serde_json::to_value(&result).unwrap_or(Value::Null),
-                session,
-            ))
-        }
+        ScenarioAction::Run { .. } => unreachable!("handled before dispatch"),
     }
+}
+
+async fn read_scenario(file: &std::path::Path) -> Result<String> {
+    tokio::fs::read_to_string(file).await.map_err(|e| {
+        BridgeError::new(
+            ErrorCode::InvalidArgument,
+            format!("cannot read {}: {e}", file.display()),
+        )
+    })
+}
+
+async fn run_scenario_file(
+    file: &std::path::Path,
+    cli: &Cli,
+) -> Result<crate::scenario::runner::ScenarioResult> {
+    let scenario = crate::scenario::Scenario::parse(&read_scenario(file).await?)?;
+    let client = daemon_client(cli).await?;
+    crate::scenario::run_scenario(&scenario, &client).await
+}
+
+/// A failed step fails the command (issue #13). Unlike other errors, this
+/// one keeps `data`: it holds the results of the steps that did run.
+fn scenario_envelope(command: &str, result: crate::scenario::runner::ScenarioResult) -> Envelope {
+    let data = serde_json::to_value(&result).unwrap_or(Value::Null);
+    let mut envelope = match &result.error {
+        Some(e) => Envelope::err(command, result.session_id.clone(), e),
+        None => Envelope::ok(command, result.session_id.clone(), Value::Null),
+    };
+    envelope.data = Some(data);
+    envelope
 }
 
 // ---------- session commands (daemon-backed) ----------
