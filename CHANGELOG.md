@@ -24,6 +24,9 @@ Fixes for issues #8–#14, checked against 4D Server 21.2:
 - **#13 Scenario result**: a failed step gives `ok: false`, an error code
   and a non-zero exit code; step results stay in `data`, with the server's
   process id in `data.pid`.
+- **Windows, captured output**: the first command starts the daemon, which
+  kept the caller's output pipe open, so a script capturing the output
+  waited forever. The daemon no longer inherits it.
 - **#14 Warnings**: results carry `warnings` when 4D keeps class-file
   breakpoints that were removed, and when an `evaluate` result may hide an
   error. See "Known 4D limits" in `docs/DAP-COMPATIBILITY.md`.

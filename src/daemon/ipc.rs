@@ -473,6 +473,25 @@ async fn start_daemon() -> Result<()> {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    #[cfg(windows)]
+    keep_std_handles_private();
     cmd.spawn().map_err(|e| map_io(&e))?;
     Ok(())
+}
+
+/// Windows hands every inheritable handle to a child, even when the child's
+/// own stdio is redirected. The daemon would then hold the caller's output
+/// pipe open, and a script capturing this command's output would wait until
+/// the daemon exits.
+#[cfg(windows)]
+fn keep_std_handles_private() {
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: plain calls on this process's own standard handles. A
+        // missing handle only makes the second call fail, which is harmless.
+        unsafe { SetHandleInformation(GetStdHandle(id), HANDLE_FLAG_INHERIT, 0) };
+    }
 }
